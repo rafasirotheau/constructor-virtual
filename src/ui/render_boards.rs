@@ -1124,3 +1124,31 @@ pub fn draw_board_net_highlight(
         painter.rect_stroke(r, tf.s(2.0), Stroke::new(tf.s(2.0).max(1.5), glow_col));
     }
 }
+
+/// Subtle glow on a hovered board drag notch so users can grab boards effortlessly.
+pub fn draw_board_drag_handle_highlight(painter: &Painter, tf: CanvasTransform, board: &Board) {
+    if !board.visible {
+        return;
+    }
+    let btf = CanvasTransform::new(tf.pt(board.x as f32, board.y as f32), tf.zoom);
+    let rects: &[(f32, f32, f32, f32)] = match board.kind {
+        BoardKind::Protoboard => &[(2.0, 132.0, 12.0, 143.0), (864.0, 132.0, 874.0, 143.0)],
+        BoardKind::Interruptores | BoardKind::Pulsadores | BoardKind::Temporizadores => {
+            &[(0.0, 33.0, 6.0, 47.0), (199.0, 33.0, 206.0, 47.0)]
+        }
+        BoardKind::Leds => &[(98.0, 0.0, 111.0, 6.0)],
+        BoardKind::FuenteDC => &[(1.0, 52.0, 9.0, 68.0)],
+        BoardKind::SieteSegmentos => &[(232.0, 0.0, 246.0, 6.0)],
+        BoardKind::Pla => &[(0.0, 0.0, 15.0, 15.0)],
+    };
+    let glow = Color32::from_rgb(56, 189, 248);
+    for &(x1, y1, x2, y2) in rects {
+        let r = btf.rect_mm(x1, y1, x2, y2).expand(tf.s(1.2));
+        painter.rect_filled(
+            r,
+            tf.s(2.5),
+            Color32::from_rgba_unmultiplied(56, 189, 248, 85),
+        );
+        painter.rect_stroke(r, tf.s(2.5), Stroke::new(tf.s(1.6).max(1.2), glow));
+    }
+}

@@ -604,163 +604,6 @@ fn test_detailed_rejection_reasons_and_strip_pin_inspection() {
 }
 
 #[test]
-fn test_feedback_oscillation_hits_1000_iteration_limit() {
-    let mut ws = Workspace::default();
-    let proto_id = ws.add_board(BoardKind::Protoboard);
-    let chip_idx = ws.add_chip(7004).unwrap(); // 74LS04 Hex NOT
-    let snapped = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 14, 5);
-    ws.chips[chip_idx].x = snapped.0;
-    ws.chips[chip_idx].y = snapped.1;
-    assert!(ws.try_mount_chip_at_current_pos(chip_idx));
-
-    // Power 7404: pin 14 (upper col 5), pin 7 (lower col 11)
-    assert!(wire_ports(
-        &mut ws,
-        PortRef {
-            board_id: 0,
-            port_idx: 0
-        },
-        PortRef {
-            board_id: proto_id,
-            port_idx: Board::protoboard_upper_port(5, 3)
-        },
-    ));
-    assert!(wire_ports(
-        &mut ws,
-        PortRef {
-            board_id: 0,
-            port_idx: 4
-        },
-        PortRef {
-            board_id: proto_id,
-            port_idx: Board::protoboard_lower_port(11, 1)
-        },
-    ));
-    // Connect inverter output Pin 2 (lower col 6) back to input Pin 1 (lower col 5) -> oscillation!
-    assert!(wire_ports(
-        &mut ws,
-        PortRef {
-            board_id: proto_id,
-            port_idx: Board::protoboard_lower_port(6, 2)
-        },
-        PortRef {
-            board_id: proto_id,
-            port_idx: Board::protoboard_lower_port(5, 2)
-        },
-    ));
-
-    let hit_limit = ws.toggle_power();
-    assert!(
-        hit_limit,
-        "Self-inverted ring oscillator must hit 1000-iteration limit"
-    );
-}
-
-#[test]
-fn test_7447_vs_74247_tails_and_sequential_chips() {
-    // 7447 vs 74247 digit 6: 7447 has no top tail (segment a=pin13 active-LOW -> true=OFF),
-    // 74247 has top tail (segment a=pin13 active-LOW -> false=ON).
-    let mut c47 = ChipInstance::new(7047).unwrap();
-    let mut c247 = ChipInstance::new(7247).unwrap();
-    let mut p47 = [true; 25];
-    let mut p247 = [true; 25];
-    // Digit 6 = 0110 -> A(7)=0, B(1)=1, C(2)=1, D(6)=0
-    for p in [&mut p47, &mut p247] {
-        p[7] = false;
-        p[1] = true;
-        p[2] = true;
-        p[6] = false;
-        p[3] = true; // LT inactive
-        p[4] = true; // BI inactive
-        p[5] = true; // RBI inactive
-    }
-    c47.evaluate_logic(&mut p47);
-    c247.evaluate_logic(&mut p247);
-    assert!(p47[13], "7447 digit 6 must have segment a OFF (HIGH)");
-    assert!(!p247[13], "74247 digit 6 must have segment a ON (LOW)");
-
-    // 74LS161A synchronous mod-16 counter
-    let mut c161 = ChipInstance::new(7161).unwrap();
-    let mut p = [true; 25];
-    p[1] = true; // !CLR inactive
-    p[9] = true; // !LOAD inactive
-    p[7] = true; // ENP
-    p[10] = true; // ENT
-    for step in 1..=5u8 {
-        p[2] = false;
-        c161.evaluate_logic(&mut p);
-        p[2] = true; // rising edge
-        c161.evaluate_logic(&mut p);
-        let q = (p[14] as u8) | ((p[13] as u8) << 1) | ((p[12] as u8) << 2) | ((p[11] as u8) << 3);
-        assert_eq!(q, step);
-    }
-
-    // 74LS170 4x4 register file
-    let mut c170 = ChipInstance::new(7170).unwrap();
-    let mut pm = [false; 25];
-    // Write 0b1010 to address 2 (WA=14=0, WB=13=1, GW=12=0, GR=11=1)
-    pm[14] = false;
-    pm[13] = true;
-    pm[12] = false;
-    pm[11] = true;
-    pm[15] = false; // D1
-    pm[1] = true; // D2
-    pm[2] = false; // D3
-    pm[3] = true; // D4
-    c170.evaluate_logic(&mut pm);
-    // Read address 2 (RA=5=0, RB=4=1, GW=12=1, GR=11=0)
-    pm[12] = true;
-    pm[11] = false;
-    pm[5] = false;
-    pm[4] = true;
-    c170.evaluate_logic(&mut pm);
-    assert_eq!((pm[10], pm[9], pm[7], pm[6]), (false, true, false, true));
-}
-
-#[test]
-fn test_pla_boolean_equations_and_timer_channels() {
-    let mut pla = PlaState::default();
-    // Program P0 = A AND !B (fuse_and[0][0] = true, fuse_and[3][0] = true), Out W = P0 (fuse_or[0][0] = true)
-    assert!(pla.click_local(PlaState::and_line_x(0) + 2, PlaState::product_line_y(0) - 2));
-    assert!(pla.click_local(PlaState::and_line_x(3), PlaState::product_line_y(0)));
-    assert!(pla.click_local(PlaState::or_line_x(0), PlaState::product_line_y(0)));
-
-    // Initially A=0, B=0 -> P0=0, W=0
-    assert!(!pla.outputs[0]);
-    // Click switch A (x=37, y=500) -> A=1, B=0 -> P0=1, W=1
-    assert!(pla.click_local(42, 510));
-    assert!(pla.inputs[0]);
-    assert!(pla.outputs[0]);
-    // Click switch B (x=87, y=500) -> A=1, B=1 -> P0=0, W=0
-    assert!(pla.click_local(92, 510));
-    assert!(!pla.outputs[0]);
-
-    // Timer 4-channel division verification over 20 ticks
-    let mut timer = Board::new(1, BoardKind::Temporizadores, 100, 400, 2);
-    let mut toggles = [0u32; 4];
-    let mut prev = timer.timer_outputs;
-    for _ in 0..20 {
-        timer.step_timer();
-        for c in 0..4 {
-            if timer.timer_outputs[c] != prev[c] {
-                toggles[c] += 1;
-            }
-        }
-        prev = timer.timer_outputs;
-    }
-    assert_eq!(toggles, [20, 10, 4, 2]);
-
-    // 7-segment active-LOW lighting test
-    let mut seg = Board::new(2, BoardKind::SieteSegmentos, 100, 100, 20);
-    seg.ports[32].net_type = constructor_virtual::model::PortType::Vcc;
-    seg.ports[32].state = LogicState::High;
-    seg.ports[0].state = LogicState::Low;
-    seg.ports[1].state = LogicState::High;
-    assert!(seg.is_segment_lit(0));
-    assert!(!seg.is_segment_lit(1));
-}
-
-#[test]
 fn test_all_88_chips_have_valid_internal_pinout_diagrams() {
     use constructor_virtual::chips::pinouts::pinout_info;
 
@@ -1049,4 +892,221 @@ fn test_dynamic_quick_wire_color_palette_cap_and_pinned_red_black() {
     app.workspace.remove_wire(0);
     app.sync_recent_wire_colors();
     assert!(app.recent_wire_colors.is_empty());
+}
+
+#[test]
+fn test_feedback_oscillation_hits_1000_iteration_limit() {
+    let mut ws = Workspace::default();
+    let proto_id = ws.add_board(BoardKind::Protoboard);
+    let chip_idx = ws.add_chip(7004).unwrap(); // 74LS04 Hex NOT
+    let snapped = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 14, 5);
+    ws.chips[chip_idx].x = snapped.0;
+    ws.chips[chip_idx].y = snapped.1;
+    assert!(ws.try_mount_chip_at_current_pos(chip_idx));
+
+    // Power 7404: pin 14 (upper col 5), pin 7 (lower col 11)
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: 0,
+            port_idx: 0
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_upper_port(5, 3)
+        },
+    ));
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: 0,
+            port_idx: 4
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(11, 1)
+        },
+    ));
+    // Connect inverter output Pin 2 (lower col 6) back to input Pin 1 (lower col 5) -> oscillation!
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(6, 2)
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(5, 2)
+        },
+    ));
+
+    let hit_limit = ws.toggle_power();
+    assert!(
+        hit_limit,
+        "Self-inverted ring oscillator must hit 1000-iteration limit"
+    );
+}
+
+#[test]
+fn test_7447_vs_74247_tails_and_sequential_chips() {
+    // 7447 vs 74247 digit 6: 7447 has no top tail (segment a=pin13 active-LOW -> true=OFF),
+    // 74247 has top tail (segment a=pin13 active-LOW -> false=ON).
+    let mut c47 = ChipInstance::new(7047).unwrap();
+    let mut c247 = ChipInstance::new(7247).unwrap();
+    let mut p47 = [true; 25];
+    let mut p247 = [true; 25];
+    // Digit 6 = 0110 -> A(7)=0, B(1)=1, C(2)=1, D(6)=0
+    for p in [&mut p47, &mut p247] {
+        p[7] = false;
+        p[1] = true;
+        p[2] = true;
+        p[6] = false;
+        p[3] = true; // LT inactive
+        p[4] = true; // BI inactive
+        p[5] = true; // RBI inactive
+    }
+    c47.evaluate_logic(&mut p47);
+    c247.evaluate_logic(&mut p247);
+    assert!(p47[13], "7447 digit 6 must have segment a OFF (HIGH)");
+    assert!(!p247[13], "74247 digit 6 must have segment a ON (LOW)");
+
+    // 74LS161A synchronous mod-16 counter
+    let mut c161 = ChipInstance::new(7161).unwrap();
+    let mut p = [true; 25];
+    p[1] = true; // !CLR inactive
+    p[9] = true; // !LOAD inactive
+    p[7] = true; // ENP
+    p[10] = true; // ENT
+    for step in 1..=5u8 {
+        p[2] = false;
+        c161.evaluate_logic(&mut p);
+        p[2] = true; // rising edge
+        c161.evaluate_logic(&mut p);
+        let q = (p[14] as u8) | ((p[13] as u8) << 1) | ((p[12] as u8) << 2) | ((p[11] as u8) << 3);
+        assert_eq!(q, step);
+    }
+
+    // 74LS170 4x4 register file
+    let mut c170 = ChipInstance::new(7170).unwrap();
+    let mut pm = [false; 25];
+    // Write 0b1010 to address 2 (WA=14=0, WB=13=1, GW=12=0, GR=11=1)
+    pm[14] = false;
+    pm[13] = true;
+    pm[12] = false;
+    pm[11] = true;
+    pm[15] = false; // D1
+    pm[1] = true; // D2
+    pm[2] = false; // D3
+    pm[3] = true; // D4
+    c170.evaluate_logic(&mut pm);
+    // Read address 2 (RA=5=0, RB=4=1, GW=12=1, GR=11=0)
+    pm[12] = true;
+    pm[11] = false;
+    pm[5] = false;
+    pm[4] = true;
+    c170.evaluate_logic(&mut pm);
+    assert_eq!((pm[10], pm[9], pm[7], pm[6]), (false, true, false, true));
+}
+
+#[test]
+fn test_pla_boolean_equations_and_timer_channels() {
+    let mut pla = PlaState::default();
+    // Program P0 = A AND !B (fuse_and[0][0] = true, fuse_and[3][0] = true), Out W = P0 (fuse_or[0][0] = true)
+    assert!(pla.click_local(PlaState::and_line_x(0) + 2, PlaState::product_line_y(0) - 2));
+    assert!(pla.click_local(PlaState::and_line_x(3), PlaState::product_line_y(0)));
+    assert!(pla.click_local(PlaState::or_line_x(0), PlaState::product_line_y(0)));
+
+    // Initially A=0, B=0 -> P0=0, W=0
+    assert!(!pla.outputs[0]);
+    // Click switch A (x=37, y=500) -> A=1, B=0 -> P0=1, W=1
+    assert!(pla.click_local(42, 510));
+    assert!(pla.inputs[0]);
+    assert!(pla.outputs[0]);
+    // Click switch B (x=87, y=500) -> A=1, B=1 -> P0=0, W=0
+    assert!(pla.click_local(92, 510));
+    assert!(!pla.outputs[0]);
+
+    // Timer 4-channel division verification over 20 ticks
+    let mut timer = Board::new(1, BoardKind::Temporizadores, 100, 400, 2);
+    let mut toggles = [0u32; 4];
+    let mut prev = timer.timer_outputs;
+    for _ in 0..20 {
+        timer.step_timer();
+        for c in 0..4 {
+            if timer.timer_outputs[c] != prev[c] {
+                toggles[c] += 1;
+            }
+        }
+        prev = timer.timer_outputs;
+    }
+    assert_eq!(toggles, [20, 10, 4, 2]);
+
+    // 7-segment active-LOW lighting test
+    let mut seg = Board::new(2, BoardKind::SieteSegmentos, 100, 100, 20);
+    seg.ports[32].net_type = constructor_virtual::model::PortType::Vcc;
+    seg.ports[32].state = LogicState::High;
+    seg.ports[0].state = LogicState::Low;
+    seg.ports[1].state = LogicState::High;
+    assert!(seg.is_segment_lit(0));
+    assert!(!seg.is_segment_lit(1));
+}
+
+#[test]
+fn test_foreground_board_occludes_background_ports_and_handles() {
+    let mut ws = Workspace::default();
+    let btn_id = ws.add_board(BoardKind::Pulsadores);
+    let led_id = ws.add_board(BoardKind::Leds);
+
+    // Position the foreground LEDs board so its top drag handle sits directly over
+    // the background Pushbuttons board's channel P4 (column 3) terminals.
+    if let Some(btn) = ws.board_by_id_mut(btn_id) {
+        btn.x = 100;
+        btn.y = 100;
+    }
+    if let Some(led) = ws.board_by_id_mut(led_id) {
+        led.x = 110;
+        led.y = 120;
+    }
+
+    // Channel 3 (P4) row 1 port center on Pulsadores is (100 + 52 + 19*3 + 4, 100 + 7 + 13 + 4) = (213, 124).
+    // That point is directly inside the foreground LEDs board's top drag handle:
+    // lx = 213 - 110 = 103 (in 96..=113), ly = 124 - 120 = 4 (in 0..=8).
+    let (px, py) = (213, 124);
+    assert_eq!(
+        ws.port_at(px, py),
+        None,
+        "background port must be occluded by foreground board"
+    );
+    let top = ws
+        .topmost_board_at(px, py)
+        .expect("foreground LEDs board should be topmost");
+    assert_eq!(top.id, led_id);
+    assert!(
+        top.hit_drag_handle(px, py),
+        "foreground drag handle should be hit cleanly"
+    );
+
+    // Unoccluded port on Pushbuttons (row 0, y = 100 + 11 = 111 < 120) must still be reachable.
+    let visible_port = ws
+        .port_at(213, 111)
+        .expect("unoccluded background port should still hit");
+    assert_eq!(visible_port.board_id, btn_id);
+
+    // Safe-Zone Chassis Drag verification:
+    // 1. Open top half of LEDs board (away from bottom terminals) is draggable.
+    let led = ws.board_by_id(led_id).unwrap();
+    assert!(led.can_drag_at(led.x + 80, led.y + 15));
+    // 2. Near-miss 2px beside an LED terminal (port 0 hitbox x=42..51, y=40..48) must NOT drag.
+    assert!(!led.can_drag_at(led.x + 53, led.y + 44));
+    // 3. Breadboard 4px gap between adjacent holes in row A (col 0 cx=27, col 1 cx=40 -> x=33) must NOT drag.
+    let proto_id = ws.add_board(BoardKind::Protoboard);
+    let proto = ws.board_by_id(proto_id).unwrap();
+    assert!(!proto.can_drag_at(proto.x + 33, proto.y + 66));
+    // 4. Breadboard center DIP trough (y=137) and outer margin (x=10, y=20) ARE draggable.
+    assert!(proto.can_drag_at(proto.x + 200, proto.y + 137));
+    assert!(proto.can_drag_at(proto.x + 10, proto.y + 20));
+    // 5. 5V DC Supply power switch must NOT drag, while open left body IS draggable.
+    let dc = &ws.boards[0];
+    assert!(!dc.can_drag_at(dc.x + 30, dc.y + 75));
+    assert!(dc.can_drag_at(dc.x + 12, dc.y + 30));
 }

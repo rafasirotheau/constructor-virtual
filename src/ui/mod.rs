@@ -14,9 +14,10 @@ use crate::chips::catalog::find_spec;
 use crate::i18n::{self, Language};
 use crate::io::circuit_file::{self, LoadError};
 use crate::io::cross_ref::{self, CrossRefFormat};
+use crate::model::board::BoardKind;
 use crate::model::ColorRef;
 use crate::sim::{ChipMountRejectReason, ConnectRejectReason, Workspace};
-use crate::ui::canvas::{net_type_label, InteractionMode};
+use crate::ui::canvas::{net_type_label, BoardContextRequest, InteractionMode};
 use crate::ui::dialogs::{ActiveDialog, DialogOutcome, MsgKind, PendingAction};
 use crate::ui::menu::{MenuCommand, ToolbarState};
 
@@ -50,6 +51,12 @@ struct StatusHint {
     expires_at: Instant,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct BoardContextMenuState {
+    req: BoardContextRequest,
+    just_opened: bool,
+}
+
 pub struct ConstructorApp {
     pub language: Language,
     pub workspace: Workspace,
@@ -68,7 +75,9 @@ pub struct ConstructorApp {
     pub interaction_mode: InteractionMode,
     pub active_dialog: Option<ActiveDialog>,
     pending_file_dialog: Option<PendingFileDialog>,
+    board_context_menu: Option<BoardContextMenuState>,
     status_hint: Option<StatusHint>,
+    canvas_hover_hint: Option<&'static str>,
     diagram_open: bool,
     diagram_selected_chip: usize,
     hovered_chip_pin: Option<(usize, usize)>,
@@ -98,7 +107,9 @@ impl Default for ConstructorApp {
             interaction_mode: InteractionMode::Idle,
             active_dialog: None,
             pending_file_dialog: None,
+            board_context_menu: None,
             status_hint: None,
+            canvas_hover_hint: None,
             diagram_open: false,
             diagram_selected_chip: 0,
             hovered_chip_pin: None,
@@ -319,6 +330,9 @@ impl ConstructorApp {
                 self.language = lang;
                 self.refresh_localized_title(ctx);
             }
+            MenuCommand::HowToUse => {
+                self.active_dialog = Some(ActiveDialog::HowToUse);
+            }
             MenuCommand::About => {
                 self.active_dialog = Some(ActiveDialog::About);
             }
@@ -327,6 +341,9 @@ impl ConstructorApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) -> Option<MenuCommand> {
         ctx.input(|i| {
+            if i.key_pressed(egui::Key::F1) {
+                return Some(MenuCommand::HowToUse);
+            }
             let cmd = i.modifiers.ctrl || i.modifiers.command;
             if !cmd {
                 return None;
@@ -380,11 +397,6 @@ impl ConstructorApp {
                 self.undo_stack.clear();
                 self.redo_stack.clear();
                 self.recent_wire_colors.clear();
-                let loaded_colors: Vec<ColorRef> =
-                    self.workspace.wires.iter().map(|w| w.color).collect();
-                for col in loaded_colors {
-                    self.record_used_wire_color(col);
-                }
                 self.interaction_mode = InteractionMode::Idle;
                 self.is_new_circuit = true;
                 self.is_modified = false;
@@ -652,6 +664,151 @@ impl ConstructorApp {
             }
         }
     }
+
+    fn board_display_name(kind: BoardKind, lang: Language) -> &'static str {
+        let s = i18n::tr(lang);
+        match kind {
+            BoardKind::Protoboard => s.board_protoboard,
+            BoardKind::Interruptores => s.board_switches,
+            BoardKind::Pulsadores => s.board_pushbuttons,
+            BoardKind::Leds => s.board_leds,
+            BoardKind::SieteSegmentos => s.board_seven_seg,
+            BoardKind::Temporizadores => s.board_timer,
+            BoardKind::Pla => s.tutorial_pla,
+            BoardKind::FuenteDC => "5V DC",
+        }
+    }
+
+    fn show_board_context_menu(&mut self, ctx: &egui::Context) {
+        let Some(menu) = self.board_context_menu else {
+            return;
+        };
+        let Some(board_idx) = self
+            .workspace
+            .boards
+            .iter()
+            .position(|b| b.id == menu.req.board_id && b.visible)
+        else {
+            self.board_context_menu = None;
+            return;
+        };
+
+        let board_kind = self.workspace.boards[board_idx].kind;
+        let has_rename = self.workspace.boards[board_idx].has_renameable_channels();
+        let is_removable = board_idx >= 1;
+        let is_clean = self.workspace.boards[board_idx].is_clean();
+        let power_on = self.workspace.power_on;
+        let s = i18n::tr(self.language);
+
+        let mut close_menu = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut do_rename = false;
+        let mut do_remove = false;
+
+        // Clamp menu position inside screen so it never clips off the bottom/right edge
+        let screen = ctx.screen_rect();
+        let pos = egui::Pos2::new(
+            menu.req
+                .screen_pos
+                .x
+                .min(screen.max.x - 250.0)
+                .max(screen.min.x + 4.0),
+            menu.req
+                .screen_pos
+                .y
+                .min(screen.max.y - 90.0)
+                .max(screen.min.y + 4.0),
+        );
+
+        let area_resp = egui::Area::new(egui::Id::new("board_context_menu"))
+            .fixed_pos(pos)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(Self::board_display_name(
+                                board_kind,
+                                self.language,
+                            ))
+                            .size(11.5)
+                            .strong()
+                            .color(egui::Color32::from_rgb(150, 160, 175)),
+                        );
+                        ui.separator();
+
+                        let can_remove = !power_on && is_clean;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if has_rename && ui.button(s.ctx_rename_channels).clicked() {
+                                do_rename = true;
+                                close_menu = true;
+                            }
+
+                            if is_removable {
+                                if can_remove {
+                                    let lbl = egui::RichText::new(s.ctx_remove_board)
+                                        .color(egui::Color32::from_rgb(245, 115, 115));
+                                    if ui.button(lbl).clicked() {
+                                        do_remove = true;
+                                        close_menu = true;
+                                    }
+                                } else {
+                                    ui.add_enabled(false, egui::Button::new(s.ctx_remove_board));
+                                }
+                            }
+                        });
+
+                        if is_removable && !can_remove {
+                            let reason = if power_on {
+                                s.ctx_reason_power_on
+                            } else {
+                                s.ctx_reason_occupied
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("({reason})"))
+                                    .size(10.5)
+                                    .italics()
+                                    .color(egui::Color32::from_rgb(145, 150, 160)),
+                            );
+                        }
+                    });
+            });
+
+        if !menu.just_opened && area_resp.response.clicked_elsewhere() {
+            close_menu = true;
+        }
+
+        if do_rename {
+            if let Some(board) = self.workspace.board_by_id(menu.req.board_id) {
+                self.active_dialog = Some(ActiveDialog::RenameChannels {
+                    board_id: menu.req.board_id,
+                    focus_idx: menu.req.channel_hint.unwrap_or(0),
+                    labels: board.channel_labels.clone(),
+                    focus_requested: false,
+                });
+            }
+        } else if do_remove {
+            let snap = self.workspace.clone();
+            if board_idx == 1 && self.workspace.boards[board_idx].kind == BoardKind::Temporizadores
+            {
+                self.workspace.boards[board_idx].visible = false;
+            } else {
+                self.workspace.boards.remove(board_idx);
+                self.workspace.rebuild_netlist();
+                self.workspace.run_simulation();
+            }
+            self.push_undo_snapshot(snap);
+            self.sync_recent_wire_colors();
+            self.is_modified = true;
+        }
+
+        if close_menu {
+            self.board_context_menu = None;
+        } else if let Some(m) = self.board_context_menu.as_mut() {
+            m.just_opened = false;
+        }
+    }
 }
 
 impl eframe::App for ConstructorApp {
@@ -742,6 +899,8 @@ impl eframe::App for ConstructorApp {
                             egui::Color32::from_rgb(130, 210, 155)
                         };
                         (hint.text.as_str(), col)
+                    } else if let Some(hover_hint) = self.canvas_hover_hint {
+                        (hover_hint, egui::Color32::from_rgb(195, 215, 235))
                     } else if self.workspace.power_on {
                         (s.status_hint_sim, egui::Color32::from_rgb(185, 190, 196))
                     } else {
@@ -786,6 +945,7 @@ impl eframe::App for ConstructorApp {
             });
 
         // Central Scrollable, Zoomable Workspace Canvas
+        let canvas_blocked = modal_open || self.board_context_menu.is_some();
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
             .show(ctx, |ui| {
@@ -793,13 +953,14 @@ impl eframe::App for ConstructorApp {
                     ui,
                     &mut self.workspace,
                     &mut self.interaction_mode,
-                    modal_open,
+                    canvas_blocked,
                     lang,
                     self.zoom,
                 );
                 if let Some(pos) = ev.cursor_canvas {
                     self.cursor_coords = pos;
                 }
+                self.canvas_hover_hint = ev.hover_hint;
                 self.hovered_chip_pin = match (ev.hovered_chip, ev.hovered_chip_pin) {
                     (Some(cidx), Some(pin)) => Some((cidx, pin)),
                     _ => None,
@@ -825,19 +986,11 @@ impl eframe::App for ConstructorApp {
                 if ev.oscillation_alert {
                     self.show_oscillation_alert();
                 }
-                if let Some((board_id, ch)) = ev.rename_board_channel {
-                    if let Some(board) = self.workspace.board_by_id(board_id) {
-                        self.active_dialog = Some(ActiveDialog::RenameChannels {
-                            board_id,
-                            focus_idx: ch,
-                            labels: board.channel_labels.clone(),
-                            focus_requested: false,
-                        });
-                    }
-                }
-                if ev.blocked_delete_occupied_board {
-                    let s = i18n::tr(self.language);
-                    self.show_error(s.title_info, s.err_remove_wires_first);
+                if let Some(req) = ev.board_context_menu {
+                    self.board_context_menu = Some(BoardContextMenuState {
+                        req,
+                        just_opened: true,
+                    });
                 }
                 if let Some(reason) = ev.wire_rejected {
                     let s = i18n::tr(self.language);
@@ -869,7 +1022,15 @@ impl eframe::App for ConstructorApp {
 
         // Process menu / toolbar / shortcut command
         if let Some(cmd) = pending_cmd {
+            self.board_context_menu = None;
             self.handle_command(ctx, cmd);
+        }
+
+        // Right-click context menu for boards (Rename channels / Remove board)
+        if !modal_open {
+            self.show_board_context_menu(ctx);
+        } else {
+            self.board_context_menu = None;
         }
 
         // Movable bottom-left IC Internal Diagram / Pinout floating window (toggled from toolbar)

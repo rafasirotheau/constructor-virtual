@@ -42,6 +42,14 @@ pub enum InteractionMode {
     },
 }
 
+/// Request to open the board right-click context menu at `screen_pos`.
+#[derive(Debug, Clone, Copy)]
+pub struct BoardContextRequest {
+    pub board_id: i32,
+    pub channel_hint: Option<usize>,
+    pub screen_pos: egui::Pos2,
+}
+
 /// Side-effect events emitted by the canvas back to the main application controller.
 #[derive(Debug, Default)]
 pub struct CanvasEvents {
@@ -49,16 +57,22 @@ pub struct CanvasEvents {
     /// Pre-edit workspace snapshot to push onto the Undo stack when a mutating gesture completes.
     pub undo_snapshot: Option<Workspace>,
     pub oscillation_alert: bool,
-    pub blocked_delete_occupied_board: bool,
     pub wire_rejected: Option<ConnectRejectReason>,
     pub chip_rejected: Option<ChipMountRejectReason>,
     pub zoom_step: Option<f32>,
     pub cursor_canvas: Option<(i32, i32)>,
+    /// Chip currently hovered directly or via one of its mounted protoboard strips.
     pub hovered_chip: Option<usize>,
+    /// 1-indexed pin highlighted when hovering a protoboard strip belonging to `hovered_chip`.
     pub hovered_chip_pin: Option<usize>,
+    /// Chip left-clicked on canvas (allows selecting it in the open IC Diagram window).
     pub clicked_chip: Option<usize>,
+    /// Color of a newly committed wire (so it can be added to the quick-select palette).
     pub wire_created_color: Option<crate::model::ColorRef>,
-    pub rename_board_channel: Option<(i32, usize)>,
+    /// Right-clicking a board opens its context menu (Rename channels / Remove board).
+    pub board_context_menu: Option<BoardContextRequest>,
+    /// Context-sensitive status bar hint based on the current hover target or interaction.
+    pub hover_hint: Option<&'static str>,
 }
 
 /// Render the scrollable, zoomable `2000 × 1500` canvas and run the interaction state machine.
@@ -136,14 +150,16 @@ pub fn show_canvas(
 
         // Process mouse state machine when no modal is open
         if !modal_open && middle_delta == Vec2::ZERO {
-            handle_mouse(ui, &response, ws, mode, canvas_pt, &mut events);
+            handle_mouse(ui, &response, ws, mode, canvas_pt, pointer_pos, &mut events);
         }
 
-        // Compute hover target for live inspector + highlights
+        // Compute hover target for live inspector + highlights + context-sensitive status hint
         let mut hovered_port: Option<PortRef> = None;
         let mut hovered_wire: Option<(usize, usize)> = None;
         let mut hovered_chip: Option<usize> = None;
+        let mut hovered_drag_board: Option<i32> = None;
         let mut highlight_net: Option<i32> = None;
+        let s = i18n::tr(lang);
 
         if !modal_open {
             if let Some((cx, cy)) = canvas_pt {
@@ -156,11 +172,21 @@ pub fn show_canvas(
                         events.hovered_chip = Some(cidx);
                         events.hovered_chip_pin = Some(pin);
                     }
+                    events.hover_hint = Some(if ws.power_on {
+                        s.hint_hover_port_sim
+                    } else {
+                        s.hint_hover_port_edit
+                    });
                 } else if matches!(mode, InteractionMode::Idle) {
                     for idx in (0..ws.chips.len()).rev() {
                         if ws.chips[idx].hit_test(cx, cy) {
                             hovered_chip = Some(idx);
                             events.hovered_chip = Some(idx);
+                            events.hover_hint = Some(if ws.power_on {
+                                s.hint_hover_chip_sim
+                            } else {
+                                s.hint_hover_chip_edit
+                            });
                             if !ws.power_on {
                                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
                             }
@@ -171,21 +197,41 @@ pub fn show_canvas(
                         for idx in (0..ws.wires.len()).rev() {
                             if let Some(seg) = ws.wires[idx].hit_test_interior(cx, cy) {
                                 hovered_wire = Some((idx, seg));
+                                events.hover_hint = Some(s.hint_hover_wire);
                                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
                                 break;
                             }
                         }
                     }
-                    if hovered_chip.is_none()
-                        && hovered_wire.is_none()
-                        && !ws.power_on
-                        && ws.boards.iter().any(|b| b.hit_drag_handle(cx, cy))
-                    {
-                        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                    if hovered_chip.is_none() && hovered_wire.is_none() {
+                        if let Some(top_board) = ws.topmost_board_at(cx, cy) {
+                            if top_board.kind == BoardKind::FuenteDC
+                                && top_board.input_control_at(cx, cy).is_some()
+                            {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                events.hover_hint = Some(s.hint_hover_power_sw);
+                            } else if top_board.channel_at(cx, cy).is_some() {
+                                if ws.power_on && top_board.input_control_at(cx, cy).is_some() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                events.hover_hint = Some(if ws.power_on {
+                                    s.hint_hover_channel_sim
+                                } else {
+                                    s.hint_hover_channel_edit
+                                });
+                            } else if !ws.power_on && top_board.can_drag_at(cx, cy) {
+                                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                                if top_board.hit_drag_handle(cx, cy) {
+                                    hovered_drag_board = Some(top_board.id);
+                                }
+                                events.hover_hint = Some(s.hint_hover_board_drag);
+                            }
+                        }
                     }
                 }
             }
             if let InteractionMode::CreatingWire { cable, .. } = mode {
+                events.hover_hint = Some(s.hint_creating_wire);
                 if let Some(pidx) = cable.port_idx_a {
                     if let Some(b) = ws.board_by_id(cable.board_id_a) {
                         if highlight_net.is_none() {
@@ -200,11 +246,15 @@ pub fn show_canvas(
         // 1. Background canvas (2000 x 1500)
         render_boards::draw_background(&painter, tf, CANVAS_WIDTH as f32, CANVAS_HEIGHT as f32);
 
-        // 2. All boards in vector order [0..N-1]
+        // 2. All boards in vector order [0..N-1], with per-board net & drag-handle highlights
+        //    so foreground boards naturally occlude highlights on any board underneath them.
         for board in &ws.boards {
             render_boards::draw_board(&painter, tf, board, lang);
             if let Some(net_id) = highlight_net {
                 render_boards::draw_board_net_highlight(&painter, tf, board, net_id);
+            }
+            if hovered_drag_board == Some(board.id) {
+                render_boards::draw_board_drag_handle_highlight(&painter, tf, board);
             }
         }
 
@@ -439,6 +489,7 @@ fn handle_mouse(
     ws: &mut Workspace,
     mode: &mut InteractionMode,
     canvas_pt: Option<(i32, i32)>,
+    pointer_pos: Option<egui::Pos2>,
     events: &mut CanvasEvents,
 ) {
     let (left_pressed, left_released, right_pressed) = ui.input(|i| {
@@ -458,19 +509,16 @@ fn handle_mouse(
             };
             if left_pressed && press_inside {
                 if !ws.power_on {
-                    // 1. Hit-test DC Power Switch (board[0])
-                    if ws
-                        .boards
-                        .first()
-                        .and_then(|b| b.input_control_at(cx, cy))
-                        .is_some()
+                    // 1. Hit-test DC Power Switch (board[0], only if not occluded by another board)
+                    if ws.topmost_board_idx_at(cx, cy) == Some(0)
+                        && ws.boards[0].input_control_at(cx, cy).is_some()
                     {
                         if ws.toggle_power() {
                             events.oscillation_alert = true;
                         }
                         return;
                     }
-                    // 2. Hit-test any Chip body
+                    // 2. Hit-test any Chip body (chips render above boards)
                     for idx in (0..ws.chips.len()).rev() {
                         if ws.chips[idx].hit_test(cx, cy) {
                             events.clicked_chip = Some(idx);
@@ -487,12 +535,13 @@ fn handle_mouse(
                             return;
                         }
                     }
-                    // 3. Hit-test any Board drag handle
-                    for b in ws.boards.iter().rev() {
+                    // 3. Hit-test topmost Board drag handle
+                    if let Some(b) = ws.topmost_board_at(cx, cy) {
                         if b.hit_drag_handle(cx, cy) {
+                            let bid = b.id;
                             let snapshot = ws.clone();
                             *mode = InteractionMode::DraggingBoard {
-                                board_id: b.id,
+                                board_id: bid,
                                 last_x: cx,
                                 last_y: cy,
                                 moved: false,
@@ -501,7 +550,7 @@ fn handle_mouse(
                             return;
                         }
                     }
-                    // 4. Hit-test any unoccupied Board port -> start CreatingWire
+                    // 4. Hit-test any unoccupied port on the topmost Board -> start CreatingWire
                     if let Some(pref) = ws.port_at(cx, cy) {
                         if let Some(board) = ws.board_by_id(pref.board_id) {
                             if !board.ports[pref.port_idx].occupied {
@@ -534,81 +583,90 @@ fn handle_mouse(
                             return;
                         }
                     }
-                    // 6. Hit-test TableroPLA switch/fuse
-                    for b in ws.boards.iter_mut().rev() {
-                        if b.kind == BoardKind::Pla && b.visible {
+                    // 6. Hit-test TableroPLA switch/fuse (only if topmost)
+                    if let Some(bidx) = ws.topmost_board_idx_at(cx, cy) {
+                        let b = &mut ws.boards[bidx];
+                        if b.kind == BoardKind::Pla {
                             let lx = cx - b.x;
                             let ly = cy - b.y;
-                            if lx >= 0 && ly >= 0 && lx <= b.width && ly <= b.height {
-                                if let Some(pla) = &mut b.pla {
-                                    if pla.click_local(lx, ly) {
-                                        return;
-                                    }
+                            if let Some(pla) = &mut b.pla {
+                                if pla.click_local(lx, ly) {
+                                    return;
                                 }
                             }
                         }
                     }
+                    // 7. Safe-Zone Chassis Drag on topmost Board (away from terminals & controls)
+                    if let Some(b) = ws.topmost_board_at(cx, cy) {
+                        if b.can_drag_at(cx, cy) {
+                            let bid = b.id;
+                            let snapshot = ws.clone();
+                            *mode = InteractionMode::DraggingBoard {
+                                board_id: bid,
+                                last_x: cx,
+                                last_y: cy,
+                                moved: false,
+                                snapshot,
+                            };
+                        }
+                    }
                 } else {
                     // LBUTTONDOWN (powerOn == 1)
+                    // Chips render above all boards; clicking one selects it in the IC Diagram window
                     for idx in (0..ws.chips.len()).rev() {
                         if ws.chips[idx].hit_test(cx, cy) {
                             events.clicked_chip = Some(idx);
                             return;
                         }
                     }
-                    if ws
-                        .boards
-                        .first()
-                        .and_then(|b| b.input_control_at(cx, cy))
-                        .is_some()
-                    {
-                        if ws.toggle_power() {
-                            events.oscillation_alert = true;
-                        }
-                        return;
-                    }
-                    for b in ws.boards.iter_mut().rev() {
-                        if b.kind == BoardKind::Interruptores {
-                            if let Some(sw_idx) = b.input_control_at(cx, cy) {
-                                b.switches[sw_idx] = !b.switches[sw_idx];
-                                if ws.run_simulation() {
+                    // Only the topmost visible board covering (cx, cy) receives input
+                    if let Some(bidx) = ws.topmost_board_idx_at(cx, cy) {
+                        match ws.boards[bidx].kind {
+                            BoardKind::FuenteDC => {
+                                if bidx == 0
+                                    && ws.boards[0].input_control_at(cx, cy).is_some()
+                                    && ws.toggle_power()
+                                {
                                     events.oscillation_alert = true;
                                 }
-                                return;
                             }
-                        }
-                    }
-                    for b in ws.boards.iter_mut().rev() {
-                        if b.kind == BoardKind::Pulsadores {
-                            if let Some(btn_idx) = b.input_control_at(cx, cy) {
-                                let bid = b.id;
-                                b.switches[btn_idx] = true;
-                                if ws.run_simulation() {
-                                    events.oscillation_alert = true;
-                                }
-                                *mode = InteractionMode::HoldingPushbutton {
-                                    board_id: bid,
-                                    button_idx: btn_idx,
-                                };
-                                return;
-                            }
-                        }
-                    }
-                    for b in ws.boards.iter_mut().rev() {
-                        if b.kind == BoardKind::Pla && b.visible {
-                            let lx = cx - b.x;
-                            let ly = cy - b.y;
-                            if lx >= 0 && ly >= 0 && lx <= b.width && ly <= b.height {
-                                if let Some(pla) = &mut b.pla {
-                                    if pla.click_local(lx, ly) {
-                                        return;
+                            BoardKind::Interruptores => {
+                                if let Some(sw_idx) = ws.boards[bidx].input_control_at(cx, cy) {
+                                    ws.boards[bidx].switches[sw_idx] =
+                                        !ws.boards[bidx].switches[sw_idx];
+                                    if ws.run_simulation() {
+                                        events.oscillation_alert = true;
                                     }
                                 }
                             }
+                            BoardKind::Pulsadores => {
+                                if let Some(btn_idx) = ws.boards[bidx].input_control_at(cx, cy) {
+                                    let bid = ws.boards[bidx].id;
+                                    ws.boards[bidx].switches[btn_idx] = true;
+                                    if ws.run_simulation() {
+                                        events.oscillation_alert = true;
+                                    }
+                                    *mode = InteractionMode::HoldingPushbutton {
+                                        board_id: bid,
+                                        button_idx: btn_idx,
+                                    };
+                                }
+                            }
+                            BoardKind::Pla => {
+                                let b = &mut ws.boards[bidx];
+                                let lx = cx - b.x;
+                                let ly = cy - b.y;
+                                if let Some(pla) = &mut b.pla {
+                                    if pla.click_local(lx, ly) {}
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
             } else if right_pressed && press_inside {
+                // RBUTTONDOWN: keep fast 1-click delete on chips & wires when power OFF;
+                // right-clicking any removable or renameable board opens a clean context menu.
                 if !ws.power_on {
                     for idx in (0..ws.chips.len()).rev() {
                         if ws.chips[idx].hit_test(cx, cy) {
@@ -626,29 +684,18 @@ fn handle_mouse(
                             return;
                         }
                     }
-                    for idx in (1..ws.boards.len()).rev() {
-                        if ws.boards[idx].hit_drag_handle(cx, cy) {
-                            if !ws.boards[idx].is_clean() {
-                                events.blocked_delete_occupied_board = true;
-                            } else if idx == 1 && ws.boards[idx].kind == BoardKind::Temporizadores {
-                                events.undo_snapshot = Some(ws.clone());
-                                ws.boards[idx].visible = false;
-                                events.modified = true;
-                            } else {
-                                events.undo_snapshot = Some(ws.clone());
-                                ws.boards.remove(idx);
-                                ws.rebuild_netlist();
-                                ws.run_simulation();
-                                events.modified = true;
-                            }
-                            return;
-                        }
-                    }
                 }
-                for b in ws.boards.iter().rev() {
-                    if let Some(ch) = b.channel_at(cx, cy) {
-                        events.rename_board_channel = Some((b.id, ch));
-                        return;
+                if let Some(idx) = ws.topmost_board_idx_at(cx, cy) {
+                    let b = &ws.boards[idx];
+                    let has_actions = idx >= 1 || b.has_renameable_channels();
+                    if has_actions {
+                        if let Some(screen_pos) = pointer_pos {
+                            events.board_context_menu = Some(BoardContextRequest {
+                                board_id: b.id,
+                                channel_hint: b.channel_at(cx, cy),
+                                screen_pos,
+                            });
+                        }
                     }
                 }
             }

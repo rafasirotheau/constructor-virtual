@@ -18,6 +18,8 @@ pub enum PendingAction {
 pub enum ActiveDialog {
     /// Startup / `Ayuda -> Contacto..` (`DIALOGOAYUDA`)
     About,
+    /// Quick usage guide & keyboard shortcuts (`Ajuda -> Como usar...` / `F1` / `?`)
+    HowToUse,
     /// `MB_OK` alert with icon category (Error, Warning, Info)
     Message {
         title: String,
@@ -160,6 +162,59 @@ pub fn show_dialog(
                         ui.label(RichText::new(s.about_motto).italics());
                         ui.add_space(12.0);
                         if ui.button(s.about_button).clicked() {
+                            outcome = DialogOutcome::CloseDialog;
+                        }
+                    });
+                });
+            if !open {
+                outcome = DialogOutcome::CloseDialog;
+            }
+        }
+        ActiveDialog::HowToUse => {
+            let mut open = true;
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                open = false;
+            }
+            Window::new(s.guide_title)
+                .id(egui::Id::new("dialog_how_to_use"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .fixed_size([560.0, 440.0])
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(370.0)
+                        .show(ui, |ui| {
+                            let sections = [
+                                (s.guide_sec_wires, s.guide_wires_body),
+                                (s.guide_sec_boards, s.guide_boards_body),
+                                (s.guide_sec_chips, s.guide_chips_body),
+                                (s.guide_sec_sim, s.guide_sim_body),
+                                (s.guide_sec_shortcuts, s.guide_shortcuts_body),
+                            ];
+                            for (idx, (heading, body)) in sections.iter().enumerate() {
+                                if idx > 0 {
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                }
+                                ui.label(
+                                    RichText::new(*heading)
+                                        .strong()
+                                        .size(13.5)
+                                        .color(Color32::from_rgb(105, 195, 255)),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(*body).size(12.5));
+                            }
+                        });
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(s.btn_ok).clicked() {
                             outcome = DialogOutcome::CloseDialog;
                         }
                     });

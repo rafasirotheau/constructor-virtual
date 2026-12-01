@@ -173,17 +173,30 @@ impl Workspace {
         None
     }
 
-    /// Hit-test a port across all visible boards (reverse z-order so topmost board wins).
+    /// Returns the index of the topmost (front-most) visible board containing `(cx, cy)`.
+    pub fn topmost_board_idx_at(&self, cx: i32, cy: i32) -> Option<usize> {
+        self.boards
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, b)| b.contains_point(cx, cy))
+            .map(|(idx, _)| idx)
+    }
+
+    /// Returns the topmost (front-most) visible board containing `(cx, cy)`.
+    pub fn topmost_board_at(&self, cx: i32, cy: i32) -> Option<&Board> {
+        self.topmost_board_idx_at(cx, cy)
+            .map(|idx| &self.boards[idx])
+    }
+
+    /// Hit-test a port on the topmost visible board covering `(cx, cy)`.
+    /// Foreground boards occlude ports on any board underneath them.
     pub fn port_at(&self, cx: i32, cy: i32) -> Option<PortRef> {
-        for board in self.boards.iter().rev() {
-            if let Some(port_idx) = board.port_at(cx, cy) {
-                return Some(PortRef {
-                    board_id: board.id,
-                    port_idx,
-                });
-            }
-        }
-        None
+        let board = self.topmost_board_at(cx, cy)?;
+        board.port_at(cx, cy).map(|port_idx| PortRef {
+            board_id: board.id,
+            port_idx,
+        })
     }
 
     /// Short-circuit & bus-contention validation (`PuedeConectarPuertos`) with diagnostic reason.

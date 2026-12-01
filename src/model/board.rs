@@ -553,6 +553,55 @@ impl Board {
         320 + col * 5 + row
     }
 
+    /// Returns true if `(cx, cy)` lies inside this visible board's bounding rectangle.
+    pub fn contains_point(&self, cx: i32, cy: i32) -> bool {
+        self.visible
+            && cx >= self.x
+            && cx <= self.x + self.width
+            && cy >= self.y
+            && cy <= self.y + self.height
+    }
+
+    /// Returns true if this board supports custom channel naming (`E7..E0`, `P7..P0`, `7..0`).
+    pub fn has_renameable_channels(&self) -> bool {
+        matches!(
+            self.kind,
+            BoardKind::Interruptores | BoardKind::Pulsadores | BoardKind::Leds
+        )
+    }
+
+    /// Safe-zone chassis drag hit-test: returns true when `(cx, cy)` is on this board's
+    /// drag handle OR on open plastic chassis safely clear of terminals and interactive controls.
+    /// The 4px safety margin around every terminal hitbox prevents accidental board drags
+    /// when a user narrowly misses a hole while starting a wire.
+    pub fn can_drag_at(&self, cx: i32, cy: i32) -> bool {
+        if !self.contains_point(cx, cy) {
+            return false;
+        }
+        if self.hit_drag_handle(cx, cy) {
+            return true;
+        }
+        let lx = cx - self.x;
+        let ly = cy - self.y;
+        if self.kind == BoardKind::Pla {
+            return lx <= 15 || ly <= 20 || lx >= self.width - 15 || ly >= self.height - 12;
+        }
+        if self.input_control_at(cx, cy).is_some() {
+            return false;
+        }
+        const PORT_SAFETY_MARGIN: i32 = 4;
+        for p in &self.ports {
+            if lx >= p.hitbox.x1 - PORT_SAFETY_MARGIN
+                && lx <= p.hitbox.x2 + PORT_SAFETY_MARGIN
+                && ly >= p.hitbox.y1 - PORT_SAFETY_MARGIN
+                && ly <= p.hitbox.y2 + PORT_SAFETY_MARGIN
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Hit-test board drag handle (`Tablero::MarcadorEn`) in canvas coordinates `(cx, cy)`.
     pub fn hit_drag_handle(&self, cx: i32, cy: i32) -> bool {
         if !self.visible {

@@ -25,6 +25,7 @@ pub enum MenuCommand {
     AddBoard(BoardKind),
     AddChip(i32),
     SetLanguage(Language),
+    HowToUse,
     About,
 }
 
@@ -196,6 +197,11 @@ pub fn show_menu_bar(ui: &mut Ui, lang: Language) -> Option<MenuCommand> {
 
         // 6. Ajuda / Help / Ayuda
         ui.menu_button(s.menu_help, |ui| {
+            if ui.button(s.menu_how_to).clicked() {
+                cmd = Some(MenuCommand::HowToUse);
+                ui.close_menu();
+            }
+            ui.separator();
             if ui.button(s.menu_contact).clicked() {
                 cmd = Some(MenuCommand::About);
                 ui.close_menu();
@@ -383,6 +389,7 @@ pub fn show_toolbar(ui: &mut Ui, state: ToolbarState<'_>) -> Option<MenuCommand>
                 cmd = Some(MenuCommand::SetWireColor(recent));
             }
         }
+
         ui.spacing_mut().item_spacing.x = 3.5;
         ui.separator();
 
@@ -449,9 +456,16 @@ pub fn show_toolbar(ui: &mut Ui, state: ToolbarState<'_>) -> Option<MenuCommand>
             }
         }
 
-        // Right-aligned Zoom controls (- 100% +)
+        // Right-aligned Help (?) + Zoom controls (- 100% +)
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
+            if ui
+                .add_sized([24.0, 24.0], egui::Button::new("?"))
+                .on_hover_text(s.tip_how_to)
+                .clicked()
+            {
+                cmd = Some(MenuCommand::HowToUse);
+            }
             if ui
                 .add_sized([24.0, 24.0], egui::Button::new("+"))
                 .on_hover_text(s.tip_zoom_in)
