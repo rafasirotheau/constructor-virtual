@@ -1,0 +1,15 @@
+[package]
+name = "constructor-virtual"
+version = "0.9.7"
+edition = "2021"
+authors = ["Rafael Sirotheau"]
+license = "GPL-3.0-or-later"
+readme = "README.md"
+description = "Cross-platform open-source Rust reimplementation of Constructor Virtual de Circuitos Digitales 0.9.7"
+keywords = ["digital-logic", "breadboard", "ttl", "simulator", "electronics"]
+categories = ["simulation", "visualization"]
+
+[dependencies]
+eframe = "0.29"
+egui = "0.29"
+rfd = "0.15"
