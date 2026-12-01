@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod combinational;
 pub mod counters;
 pub mod gates;
+pub mod pinouts;
 pub mod sequential;
 
 use crate::model::PortType;

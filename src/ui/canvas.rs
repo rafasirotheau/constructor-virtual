@@ -54,6 +54,9 @@ pub struct CanvasEvents {
     pub chip_rejected: Option<ChipMountRejectReason>,
     pub zoom_step: Option<f32>,
     pub cursor_canvas: Option<(i32, i32)>,
+    pub hovered_chip: Option<usize>,
+    pub hovered_chip_pin: Option<usize>,
+    pub clicked_chip: Option<usize>,
 }
 
 /// Render the scrollable, zoomable `2000 × 1500` canvas and run the interaction state machine.
@@ -147,10 +150,15 @@ pub fn show_canvas(
                     if let Some(b) = ws.board_by_id(pref.board_id) {
                         highlight_net = Some(b.ports[pref.port_idx].net_id);
                     }
+                    if let Some((cidx, pin, _)) = ws.chip_pin_on_proto_strip(pref) {
+                        events.hovered_chip = Some(cidx);
+                        events.hovered_chip_pin = Some(pin);
+                    }
                 } else if matches!(mode, InteractionMode::Idle) {
                     for idx in (0..ws.chips.len()).rev() {
                         if ws.chips[idx].hit_test(cx, cy) {
                             hovered_chip = Some(idx);
+                            events.hovered_chip = Some(idx);
                             if !ws.power_on {
                                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
                             }
@@ -462,6 +470,7 @@ fn handle_mouse(
                     // 2. Hit-test any Chip body
                     for idx in (0..ws.chips.len()).rev() {
                         if ws.chips[idx].hit_test(cx, cy) {
+                            events.clicked_chip = Some(idx);
                             let snapshot = ws.clone();
                             let ox = cx - ws.chips[idx].x;
                             let oy = cy - ws.chips[idx].y;
@@ -538,6 +547,12 @@ fn handle_mouse(
                     }
                 } else {
                     // LBUTTONDOWN (powerOn == 1)
+                    for idx in (0..ws.chips.len()).rev() {
+                        if ws.chips[idx].hit_test(cx, cy) {
+                            events.clicked_chip = Some(idx);
+                            return;
+                        }
+                    }
                     if ws
                         .boards
                         .first()

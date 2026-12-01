@@ -1,4 +1,5 @@
 pub mod canvas;
+pub mod chip_diagram;
 pub mod dialogs;
 pub mod menu;
 pub mod render_boards;
@@ -63,6 +64,9 @@ pub struct ConstructorApp {
     pub active_dialog: Option<ActiveDialog>,
     pending_file_dialog: Option<PendingFileDialog>,
     status_hint: Option<StatusHint>,
+    diagram_open: bool,
+    diagram_selected_chip: usize,
+    hovered_chip_pin: Option<(usize, usize)>,
     pub cursor_coords: (i32, i32),
     pub last_timer_tick: Instant,
     pub allow_close: bool,
@@ -89,6 +93,9 @@ impl Default for ConstructorApp {
             active_dialog: None,
             pending_file_dialog: None,
             status_hint: None,
+            diagram_open: false,
+            diagram_selected_chip: 0,
+            hovered_chip_pin: None,
             cursor_coords: (0, 0),
             last_timer_tick: Instant::now(),
             allow_close: false,
@@ -214,6 +221,14 @@ impl ConstructorApp {
             }
             MenuCommand::AlmacenarEn => {
                 self.start_save_circuit_as(ctx, None);
+            }
+            MenuCommand::ToggleChipDiagram => {
+                self.diagram_open = !self.diagram_open;
+                if self.diagram_open && !self.workspace.chips.is_empty() {
+                    self.diagram_selected_chip = self
+                        .diagram_selected_chip
+                        .min(self.workspace.chips.len() - 1);
+                }
             }
             MenuCommand::Undo => self.perform_undo(),
             MenuCommand::Redo => self.perform_redo(),
@@ -565,6 +580,7 @@ impl eframe::App for ConstructorApp {
         let active_wire_color = self.workspace.active_wire_color;
         let can_undo = !self.workspace.power_on && !self.undo_stack.is_empty();
         let can_redo = !self.workspace.power_on && !self.redo_stack.is_empty();
+        let diagram_open = self.diagram_open;
         let zoom = self.zoom;
 
         egui::TopBottomPanel::top("top_chrome").show(ctx, |ui| {
@@ -582,6 +598,7 @@ impl eframe::App for ConstructorApp {
                     active_wire_color,
                     can_undo,
                     can_redo,
+                    diagram_open,
                     zoom,
                     ic_search: &mut self.ic_search,
                 },
@@ -662,6 +679,15 @@ impl eframe::App for ConstructorApp {
                 if let Some(pos) = ev.cursor_canvas {
                     self.cursor_coords = pos;
                 }
+                self.hovered_chip_pin = match (ev.hovered_chip, ev.hovered_chip_pin) {
+                    (Some(cidx), Some(pin)) => Some((cidx, pin)),
+                    _ => None,
+                };
+                if let Some(cidx) = ev.clicked_chip {
+                    if self.diagram_open {
+                        self.diagram_selected_chip = cidx;
+                    }
+                }
                 if let Some(factor) = ev.zoom_step {
                     self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
                 }
@@ -709,6 +735,17 @@ impl eframe::App for ConstructorApp {
         // Process menu / toolbar / shortcut command
         if let Some(cmd) = pending_cmd {
             self.handle_command(ctx, cmd);
+        }
+
+        // Movable bottom-left IC Internal Diagram / Pinout floating window (toggled from toolbar)
+        if self.diagram_open {
+            self.diagram_open = chip_diagram::show_chip_diagram_window(
+                ctx,
+                &self.workspace,
+                &mut self.diagram_selected_chip,
+                self.hovered_chip_pin,
+                self.language,
+            );
         }
 
         // Render active modal dialog & handle its outcome

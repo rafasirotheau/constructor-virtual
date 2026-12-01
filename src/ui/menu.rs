@@ -12,6 +12,7 @@ pub enum MenuCommand {
     Recuperar,
     Almacenar,
     AlmacenarEn,
+    ToggleChipDiagram,
     Salir,
     Undo,
     Redo,
@@ -255,6 +256,7 @@ pub struct ToolbarState<'a> {
     pub active_wire_color: ColorRef,
     pub can_undo: bool,
     pub can_redo: bool,
+    pub diagram_open: bool,
     pub zoom: f32,
     pub ic_search: &'a mut String,
 }
@@ -297,6 +299,16 @@ pub fn show_toolbar(ui: &mut Ui, state: ToolbarState<'_>) -> Option<MenuCommand>
             false,
         ) {
             cmd = Some(MenuCommand::Almacenar);
+        }
+        if toolbar_button(
+            ui,
+            ToolbarIcon::ChipDip,
+            Some(s.tb_ic_diagram),
+            s.tip_ic_diagram,
+            true,
+            state.diagram_open,
+        ) {
+            cmd = Some(MenuCommand::ToggleChipDiagram);
         }
 
         ui.separator();

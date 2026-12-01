@@ -759,3 +759,38 @@ fn test_pla_boolean_equations_and_timer_channels() {
     assert!(seg.is_segment_lit(0));
     assert!(!seg.is_segment_lit(1));
 }
+
+#[test]
+fn test_all_88_chips_have_valid_internal_pinout_diagrams() {
+    use constructor_virtual::chips::pinouts::pinout_info;
+
+    let mut gate_diagram_count = 0;
+    for spec in ALL_CHIPS {
+        let info = pinout_info(spec.menu_id).unwrap_or_else(|| {
+            panic!(
+                "Missing pinout_info for {} ({})",
+                spec.part_name, spec.menu_id
+            )
+        });
+        assert_eq!(
+            info.pins.len(),
+            spec.num_pins,
+            "Pin name count mismatch for {}",
+            spec.part_name
+        );
+        if !info.gates.is_empty() {
+            gate_diagram_count += 1;
+            for gate in info.gates {
+                assert!(gate.output >= 1 && gate.output <= spec.num_pins);
+                assert!(!gate.inputs.is_empty());
+                for &in_pin in gate.inputs {
+                    assert!(in_pin >= 1 && in_pin <= spec.num_pins);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        gate_diagram_count, 18,
+        "All 18 basic gate ICs must have internal gate schematics"
+    );
+}
