@@ -13,6 +13,7 @@ pub enum MenuCommand {
     Almacenar,
     AlmacenarEn,
     ToggleChipDiagram,
+    OpenCrossReference,
     Salir,
     Undo,
     Redo,
@@ -49,6 +50,11 @@ pub fn show_menu_bar(ui: &mut Ui, lang: Language) -> Option<MenuCommand> {
             }
             if ui.button(s.menu_save_as).clicked() {
                 cmd = Some(MenuCommand::AlmacenarEn);
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button(s.menu_cross_ref).clicked() {
+                cmd = Some(MenuCommand::OpenCrossReference);
                 ui.close_menu();
             }
             ui.separator();
@@ -224,7 +230,6 @@ fn chip_button(ui: &mut Ui, menu_id: i32, lang: Language, cmd: &mut Option<MenuC
 }
 
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 enum ToolbarIcon {
     NewDoc,
     OpenFolder,
@@ -309,6 +314,16 @@ pub fn show_toolbar(ui: &mut Ui, state: ToolbarState<'_>) -> Option<MenuCommand>
             state.diagram_open,
         ) {
             cmd = Some(MenuCommand::ToggleChipDiagram);
+        }
+        if toolbar_button(
+            ui,
+            ToolbarIcon::TableGrid,
+            Some(s.tb_cross_ref),
+            s.tip_cross_ref,
+            true,
+            false,
+        ) {
+            cmd = Some(MenuCommand::OpenCrossReference);
         }
 
         ui.separator();

@@ -913,8 +913,14 @@ fn draw_pla_board(
     }
 }
 
-/// Draw a DIP TTL IC (`Componente::Dibuja`).
-pub fn draw_chip(painter: &Painter, tf: CanvasTransform, chip: &ChipInstance) {
+/// Draw a DIP TTL IC (`Componente::Dibuja`) with crisp silkscreen, corner pin numbers,
+/// and optional duplicate instance tag (e.g. `#1`, `#2`).
+pub fn draw_chip(
+    painter: &Painter,
+    tf: CanvasTransform,
+    chip: &ChipInstance,
+    duplicate_ordinal: Option<usize>,
+) {
     let spec = chip.spec();
     let (w, h) = spec.package_size();
     let ctf = CanvasTransform::new(tf.pt(chip.x as f32, chip.y as f32), tf.zoom);
@@ -1009,12 +1015,16 @@ pub fn draw_chip(painter: &Painter, tf: CanvasTransform, chip: &ChipInstance) {
         pin_col,
     );
 
-    // Readable silkscreen text
+    // Bright readable silkscreen text + optional duplicate ordinal badge (#1, #2)
     if chip.has_label {
+        let label = match duplicate_ordinal {
+            Some(n) => format!("{} #{n}", spec.silkscreen()),
+            None => spec.silkscreen(),
+        };
         painter.text(
             ctf.pt(20.0, 15.5),
             Align2::LEFT_TOP,
-            spec.silkscreen(),
+            label,
             ctf.font_mono(11.5),
             Color32::from_rgb(200, 204, 210),
         );

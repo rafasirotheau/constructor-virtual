@@ -1,7 +1,9 @@
 use egui::{Align2, Color32, Context, RichText, Window};
 
 use crate::i18n::{self, Language};
+use crate::io::cross_ref::{self, CellTone, CrossRefFormat};
 use crate::model::ColorRef;
+use crate::sim::Workspace;
 
 /// Pending lifecycle action waiting on the "Circuito modificado" Yes/No/Cancel prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +33,15 @@ pub enum ActiveDialog {
         selected_rgb: [u8; 3],
         selected_custom_slot: usize,
     },
+    /// Rename the 8 channels on an Interruptores, Pulsadores, or Leds board
+    RenameChannels {
+        board_id: i32,
+        focus_idx: usize,
+        labels: [String; 8],
+        focus_requested: bool,
+    },
+    /// Live preview + CSV/MD/XLS export of IC ↔ Protoboard Cross Reference tables
+    CrossReference,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +60,9 @@ pub enum DialogOutcome {
     ConfirmNo(PendingAction),
     ConfirmCancel,
     ColorChosen(ColorRef),
+    ChannelsRenamed { board_id: i32, labels: [String; 8] },
+    ExportCrossRef(CrossRefFormat),
+    CopyCrossRefMarkdown,
 }
 
 /// Default 16-entry grayscale custom palette from `.data` `0x469000`.
@@ -97,6 +111,7 @@ pub fn show_dialog(
     ctx: &Context,
     dialog: &mut Option<ActiveDialog>,
     custom_colors: &mut [ColorRef; 16],
+    ws: &Workspace,
     lang: Language,
 ) -> DialogOutcome {
     let Some(active) = dialog.as_mut() else {
@@ -335,6 +350,313 @@ pub fn show_dialog(
                 outcome = DialogOutcome::CloseDialog;
             }
         }
+        ActiveDialog::RenameChannels {
+            board_id,
+            focus_idx,
+            labels,
+            focus_requested,
+        } => {
+            let bid = *board_id;
+            let fidx = *focus_idx;
+            let mut open = true;
+            Window::new(s.rename_title)
+                .id(egui::Id::new("dialog_rename_channels"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    ui.label(s.rename_hint);
+                    ui.add_space(6.0);
+                    egui::Grid::new("rename_channels_grid")
+                        .num_columns(4)
+                        .spacing([8.0, 6.0])
+                        .show(ui, |ui| {
+                            for (i, label) in labels.iter_mut().enumerate() {
+                                ui.label(RichText::new(format!("#{i}:")).monospace().strong());
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(label)
+                                        .desired_width(90.0)
+                                        .char_limit(12),
+                                );
+                                if !*focus_requested && i == fidx {
+                                    resp.request_focus();
+                                    *focus_requested = true;
+                                }
+                                if i % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(s.rename_presets);
+                        if ui.button("E7..E0").clicked() {
+                            for (i, l) in labels.iter_mut().enumerate() {
+                                *l = format!("E{}", 7 - i);
+                            }
+                        }
+                        if ui.button("7..0").clicked() {
+                            for (i, l) in labels.iter_mut().enumerate() {
+                                *l = format!("{}", 7 - i);
+                            }
+                        }
+                        if ui.button("P7..P0").clicked() {
+                            for (i, l) in labels.iter_mut().enumerate() {
+                                *l = format!("P{}", 7 - i);
+                            }
+                        }
+                        if ui.button("B3..0, A3..0").clicked() {
+                            for (i, l) in labels.iter_mut().enumerate() {
+                                *l = if i < 4 {
+                                    format!("B{}", 3 - i)
+                                } else {
+                                    format!("A{}", 7 - i)
+                                };
+                            }
+                        }
+                    });
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button(s.btn_ok).clicked() || enter {
+                            outcome = DialogOutcome::ChannelsRenamed {
+                                board_id: bid,
+                                labels: labels.clone(),
+                            };
+                        }
+                        if ui.button(s.btn_cancel).clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            outcome = DialogOutcome::CloseDialog;
+                        }
+                    });
+                });
+            if !open {
+                outcome = DialogOutcome::CloseDialog;
+            }
+        }
+        ActiveDialog::CrossReference => {
+            let mut open = true;
+            let report = cross_ref::build_cross_reference(ws, lang);
+            Window::new(s.xref_title)
+                .id(egui::Id::new("dialog_cross_reference"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_size([700.0, 520.0])
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    // Export toolbar at top of dialog
+                    ui.horizontal(|ui| {
+                        let has_tables = !report.is_empty();
+                        if ui
+                            .add_enabled(has_tables, egui::Button::new(s.xref_export_csv))
+                            .clicked()
+                        {
+                            outcome = DialogOutcome::ExportCrossRef(CrossRefFormat::Csv);
+                        }
+                        if ui
+                            .add_enabled(has_tables, egui::Button::new(s.xref_export_md))
+                            .clicked()
+                        {
+                            outcome = DialogOutcome::ExportCrossRef(CrossRefFormat::Markdown);
+                        }
+                        if ui
+                            .add_enabled(has_tables, egui::Button::new(s.xref_export_xls))
+                            .clicked()
+                        {
+                            outcome = DialogOutcome::ExportCrossRef(CrossRefFormat::ExcelXls);
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(has_tables, egui::Button::new(s.xref_copy_md))
+                            .clicked()
+                        {
+                            outcome = DialogOutcome::CopyCrossRefMarkdown;
+                        }
+                    });
+                    ui.separator();
+
+                    if report.is_empty() {
+                        ui.add_space(16.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(s.xref_empty);
+                        });
+                    } else {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            // --- Section 1: CI × PROTOBOARD ---
+                            ui.label(
+                                RichText::new(s.xref_section_ci_proto)
+                                    .strong()
+                                    .size(15.0)
+                                    .color(Color32::from_rgb(130, 195, 255)),
+                            );
+                            ui.add_space(6.0);
+
+                            let hdr = |t: &str| RichText::new(t).strong().color(Color32::BLACK);
+
+                            for (t_idx, table) in report.ci_proto.iter().enumerate() {
+                                if t_idx > 0 {
+                                    ui.add_space(12.0);
+                                }
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}: {}",
+                                        s.xref_ci_prefix, table.chip_ref
+                                    ))
+                                    .strong()
+                                    .size(13.5),
+                                );
+                                ui.add_space(3.0);
+
+                                egui::Frame::none()
+                                    .fill(Color32::from_rgb(250, 250, 248))
+                                    .stroke(egui::Stroke::new(
+                                        1.0_f32,
+                                        Color32::from_rgb(130, 134, 140),
+                                    ))
+                                    .inner_margin(6.0)
+                                    .show(ui, |ui| {
+                                        egui::Grid::new(format!("xref_proto_table_{t_idx}"))
+                                            .striped(true)
+                                            .spacing([16.0, 4.0])
+                                            .min_col_width(60.0)
+                                            .show(ui, |ui| {
+                                                ui.label(hdr(s.xref_col_item));
+                                                ui.label(hdr(&format!(
+                                                    "{} ({})",
+                                                    s.xref_col_terminal, s.xref_ci_prefix
+                                                )));
+                                                ui.label(hdr(&format!(
+                                                    "{} ({})",
+                                                    s.xref_col_nomenclature, s.xref_ci_prefix
+                                                )));
+                                                ui.label(hdr(&format!(
+                                                    "{} ({})",
+                                                    s.xref_col_terminal, s.xref_protoboard
+                                                )));
+                                                ui.label(hdr(&format!(
+                                                    "{} ({})",
+                                                    s.xref_col_nomenclature, s.xref_protoboard
+                                                )));
+                                                ui.end_row();
+
+                                                for r in &table.rows {
+                                                    ui.label(
+                                                        RichText::new(r.item.to_string())
+                                                            .color(Color32::BLACK),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(r.ci_terminal.to_string())
+                                                            .color(Color32::BLACK),
+                                                    );
+                                                    ui.label(styled_xref_cell(
+                                                        &r.ci_name, r.ci_tone,
+                                                    ));
+                                                    ui.label(
+                                                        RichText::new(&r.proto_terminal)
+                                                            .monospace()
+                                                            .color(Color32::from_rgb(70, 75, 85)),
+                                                    );
+                                                    ui.label(styled_xref_cell(
+                                                        &r.proto_name,
+                                                        r.proto_tone,
+                                                    ));
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    });
+                            }
+
+                            // --- Section 2: Dedicated CI × CI Table ---
+                            if !report.ci_ci.is_empty() {
+                                ui.add_space(16.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(s.xref_section_ci_ci)
+                                        .strong()
+                                        .size(15.0)
+                                        .color(Color32::from_rgb(185, 155, 255)),
+                                );
+                                ui.add_space(4.0);
+
+                                egui::Frame::none()
+                                    .fill(Color32::from_rgb(250, 250, 248))
+                                    .stroke(egui::Stroke::new(
+                                        1.0_f32,
+                                        Color32::from_rgb(130, 134, 140),
+                                    ))
+                                    .inner_margin(6.0)
+                                    .show(ui, |ui| {
+                                        egui::Grid::new("xref_ci_ci_table")
+                                            .striped(true)
+                                            .spacing([14.0, 4.0])
+                                            .min_col_width(52.0)
+                                            .show(ui, |ui| {
+                                                ui.label(hdr(s.xref_col_item));
+                                                ui.label(hdr(s.xref_ci_from));
+                                                ui.label(hdr(s.xref_col_terminal));
+                                                ui.label(hdr(s.xref_col_nomenclature));
+                                                ui.label(hdr("↔"));
+                                                ui.label(hdr(s.xref_ci_to));
+                                                ui.label(hdr(s.xref_col_terminal));
+                                                ui.label(hdr(s.xref_col_nomenclature));
+                                                ui.end_row();
+
+                                                for r in &report.ci_ci {
+                                                    ui.label(
+                                                        RichText::new(r.item.to_string())
+                                                            .color(Color32::BLACK),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&r.from_ci)
+                                                            .strong()
+                                                            .color(Color32::from_rgb(75, 40, 140)),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(r.from_terminal.to_string())
+                                                            .color(Color32::BLACK),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&r.from_name)
+                                                            .color(Color32::BLACK),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new("↔").color(
+                                                            Color32::from_rgb(120, 120, 120),
+                                                        ),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&r.to_ci)
+                                                            .strong()
+                                                            .color(Color32::from_rgb(75, 40, 140)),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(r.to_terminal.to_string())
+                                                            .color(Color32::BLACK),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(&r.to_name)
+                                                            .color(Color32::BLACK),
+                                                    );
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    });
+                            }
+                        });
+                    }
+                });
+            if !open {
+                outcome = DialogOutcome::CloseDialog;
+            }
+        }
     }
 
     // Handle chaining follow-up dialogs when dismissing Message
@@ -357,4 +679,20 @@ pub fn show_dialog(
     }
 
     outcome
+}
+
+fn styled_xref_cell(text: &str, tone: CellTone) -> RichText {
+    match tone {
+        CellTone::Vcc => RichText::new(text)
+            .strong()
+            .color(Color32::from_rgb(195, 15, 15)),
+        CellTone::Gnd => RichText::new(text).strong().color(Color32::BLACK),
+        CellTone::Switch | CellTone::Button => {
+            RichText::new(text).color(Color32::from_rgb(0, 105, 145))
+        }
+        CellTone::Led => RichText::new(text).color(Color32::from_rgb(195, 85, 0)),
+        CellTone::OtherDevice => RichText::new(text).color(Color32::from_rgb(80, 40, 145)),
+        CellTone::Normal => RichText::new(text).color(Color32::from_rgb(25, 28, 32)),
+        CellTone::Unconnected => RichText::new(text).color(Color32::from_rgb(145, 148, 154)),
+    }
 }

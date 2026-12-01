@@ -794,3 +794,193 @@ fn test_all_88_chips_have_valid_internal_pinout_diagrams() {
         "All 18 basic gate ICs must have internal gate schematics"
     );
 }
+
+#[test]
+fn test_channel_renaming_and_cross_reference_exports() {
+    use constructor_virtual::i18n::Language;
+    use constructor_virtual::io::cross_ref::{
+        build_cross_reference, export_csv, export_excel_xls, export_markdown,
+    };
+
+    let mut ws = Workspace::default();
+    let proto_id = ws.add_board(BoardKind::Protoboard);
+    let sw_id = ws.add_board(BoardKind::Interruptores);
+    let led_id = ws.add_board(BoardKind::Leds);
+
+    // Verify default channel labels are MSB-left -> LSB-right (E7..E0, 7..0)
+    assert_eq!(ws.board_by_id(sw_id).unwrap().channel_labels[0], "E7");
+    assert_eq!(ws.board_by_id(sw_id).unwrap().channel_labels[7], "E0");
+    assert_eq!(ws.board_by_id(led_id).unwrap().channel_labels[0], "7");
+    assert_eq!(ws.board_by_id(led_id).unwrap().channel_labels[7], "0");
+
+    // Mount two ICs: 74LS86 (col 10) and 74LS08 (col 25) to verify separated CI × Protoboard & CI × CI tables
+    let c86 = ws.add_chip(7086).unwrap();
+    let p86 = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 14, 10);
+    ws.chips[c86].x = p86.0;
+    ws.chips[c86].y = p86.1;
+    assert!(ws.try_mount_chip_at_current_pos(c86));
+
+    let c08 = ws.add_chip(7008).unwrap();
+    let p08 = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 14, 25);
+    ws.chips[c08].x = p08.0;
+    ws.chips[c08].y = p08.1;
+    assert!(ws.try_mount_chip_at_current_pos(c08));
+
+    // Power rail: DC Vcc -> top rail (port 640), DC GND -> bottom rail (port 760)
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: 0,
+            port_idx: 0
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: 640
+        },
+    ));
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: 0,
+            port_idx: 4
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: 760
+        },
+    ));
+    // Connect both chips' Pin 14 (Vcc), Pin 7 (GND), AND tie unused input Pin 4 (2A) on both chips to Vcc
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: proto_id,
+            port_idx: 641
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_upper_port(10, 0)
+        },
+    ));
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: proto_id,
+            port_idx: 642
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_upper_port(25, 0)
+        },
+    ));
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: proto_id,
+            port_idx: 643
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(13, 4)
+        },
+    ));
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: proto_id,
+            port_idx: 644
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(28, 4)
+        },
+    ));
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: proto_id,
+            port_idx: 761
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(16, 4)
+        },
+    ));
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: proto_id,
+            port_idx: 762
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(31, 4)
+        },
+    ));
+
+    // Wire rightmost switch (index 7 = E0) -> 74LS86 Pin 1 -> 74LS08 Pin 1 (shared signal net!)
+    // Wire 74LS86 Pin 3 (1Y) -> rightmost LED (index 7 = 0)
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: sw_id,
+            port_idx: 7 * 3
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(10, 4)
+        },
+    ));
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(10, 3)
+        },
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(25, 3)
+        },
+    ));
+    assert!(wire_ports(
+        &mut ws,
+        PortRef {
+            board_id: proto_id,
+            port_idx: Board::protoboard_lower_port(12, 4)
+        },
+        PortRef {
+            board_id: led_id,
+            port_idx: 7
+        },
+    ));
+
+    let report = build_cross_reference(&ws, Language::PtBr);
+    assert_eq!(report.ci_proto.len(), 2);
+
+    // CI × Protoboard table must NOT be polluted by inter-IC pins or power-rail ties!
+    let t86 = &report.ci_proto[0];
+    assert_eq!(t86.part_name, "74LS86");
+    assert_eq!(t86.rows[0].proto_name, "SWITCH (E0)");
+    assert_eq!(t86.rows[2].proto_name, "LED (0)");
+    assert_eq!(t86.rows[3].proto_name, "VCC"); // unused input tied to Vcc -> clean "VCC", no pin list!
+    assert_eq!(t86.rows[6].proto_name, "FONTE GND");
+    assert_eq!(t86.rows[13].proto_name, "FONTE VCC"); // clean "FONTE VCC", no pin list!
+
+    // Dedicated CI × CI table must contain ONLY the signal link (74LS86 P1 ↔ 74LS08 P1), NOT Vcc/GND ties
+    assert_eq!(report.ci_ci.len(), 1);
+    assert_eq!(report.ci_ci[0].from_ci, "74LS86");
+    assert_eq!(report.ci_ci[0].from_terminal, 1);
+    assert_eq!(report.ci_ci[0].to_ci, "74LS08");
+    assert_eq!(report.ci_ci[0].to_terminal, 1);
+
+    // Verify all 3 export formats include both CI × Protoboard and CI × CI tables
+    let csv = export_csv(&report, Language::PtBr);
+    assert!(csv.contains("CI: 74LS86") && csv.contains("CI ORIGEM") && csv.contains("SWITCH (E0)"));
+
+    let report_en = build_cross_reference(&ws, Language::En);
+    let md_en = export_markdown(&report_en, Language::En);
+    assert!(md_en.contains("# IC × BREADBOARD") && md_en.contains("# IC × IC"));
+    assert!(md_en.contains("**POWER VCC**") && md_en.contains("**POWER GND**"));
+
+    let xls = export_excel_xls(&report, Language::PtBr);
+    assert!(xls.contains("ss:Name=\"CI x Protoboard\"") && xls.contains("ss:Name=\"CI x CI\""));
+}

@@ -254,10 +254,11 @@ impl Board {
     }
 
     pub fn default_channel_labels(kind: BoardKind) -> [String; 8] {
+        // Digital electronics bit order: MSB on the left (7) down to LSB on the right (0).
         match kind {
-            BoardKind::Interruptores => std::array::from_fn(|i| format!("E{i}")),
-            BoardKind::Pulsadores => std::array::from_fn(|i| format!("P{i}")),
-            BoardKind::Leds => std::array::from_fn(|i| format!("{i}")),
+            BoardKind::Interruptores => std::array::from_fn(|i| format!("E{}", 7 - i)),
+            BoardKind::Pulsadores => std::array::from_fn(|i| format!("P{}", 7 - i)),
+            BoardKind::Leds => std::array::from_fn(|i| format!("{}", 7 - i)),
             _ => std::array::from_fn(|_| String::new()),
         }
     }

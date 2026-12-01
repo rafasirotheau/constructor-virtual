@@ -13,6 +13,7 @@ use eframe::egui;
 use crate::chips::catalog::find_spec;
 use crate::i18n::{self, Language};
 use crate::io::circuit_file::{self, LoadError};
+use crate::io::cross_ref::{self, CrossRefFormat};
 use crate::model::ColorRef;
 use crate::sim::{ChipMountRejectReason, ConnectRejectReason, Workspace};
 use crate::ui::canvas::{net_type_label, InteractionMode};
@@ -34,6 +35,7 @@ enum TitleMode {
 enum FileDialogKind {
     Open,
     SaveAs { after_save: Option<PendingAction> },
+    ExportCrossRef(CrossRefFormat),
 }
 
 struct PendingFileDialog {
@@ -229,6 +231,9 @@ impl ConstructorApp {
                         .diagram_selected_chip
                         .min(self.workspace.chips.len() - 1);
                 }
+            }
+            MenuCommand::OpenCrossReference => {
+                self.active_dialog = Some(ActiveDialog::CrossReference);
             }
             MenuCommand::Undo => self.perform_undo(),
             MenuCommand::Redo => self.perform_redo(),
@@ -509,6 +514,65 @@ impl ConstructorApp {
         true
     }
 
+    fn start_export_cross_ref(&mut self, ctx: &egui::Context, fmt: CrossRefFormat) {
+        if self.pending_file_dialog.is_some() {
+            return;
+        }
+        let s = i18n::tr(self.language);
+        let ext = fmt.extension().to_string();
+        let filter_name = match fmt {
+            CrossRefFormat::Csv => "CSV (*.csv)".to_string(),
+            CrossRefFormat::Markdown => "Markdown (*.md)".to_string(),
+            CrossRefFormat::ExcelXls => "Excel (*.xls)".to_string(),
+        };
+        let filter_all = s.filter_all.to_string();
+        let default_name = fmt.default_filename().to_string();
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .add_filter(&filter_name, &[ext.as_str()])
+                .add_filter(&filter_all, &["*"])
+                .set_file_name(&default_name)
+                .save_file();
+            let _ = tx.send(picked);
+            ctx_clone.request_repaint();
+        });
+
+        self.pending_file_dialog = Some(PendingFileDialog {
+            kind: FileDialogKind::ExportCrossRef(fmt),
+            rx,
+        });
+    }
+
+    fn finish_export_cross_ref(&mut self, fmt: CrossRefFormat, picked: Option<PathBuf>) {
+        let Some(mut path) = picked else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension(fmt.extension());
+        }
+        let tables = cross_ref::build_cross_reference(&self.workspace, self.language);
+        let content = match fmt {
+            CrossRefFormat::Csv => cross_ref::export_csv(&tables, self.language),
+            CrossRefFormat::Markdown => cross_ref::export_markdown(&tables, self.language),
+            CrossRefFormat::ExcelXls => cross_ref::export_excel_xls(&tables, self.language),
+        };
+        let s = i18n::tr(self.language);
+        match std::fs::write(&path, content) {
+            Ok(()) => {
+                self.set_status_hint(
+                    format!("{} ({})", s.xref_exported_ok, path.display()),
+                    false,
+                );
+            }
+            Err(_) => {
+                self.show_warning(s.err_file_title, s.err_file_cannot_save);
+            }
+        }
+    }
+
     fn poll_file_dialog(&mut self, ctx: &egui::Context) {
         let result = match self.pending_file_dialog.as_ref() {
             Some(pending) => match pending.rx.try_recv() {
@@ -528,6 +592,9 @@ impl ConstructorApp {
                 FileDialogKind::Open => self.finish_open_circuit(ctx, picked),
                 FileDialogKind::SaveAs { after_save } => {
                     self.finish_save_circuit_as(ctx, picked, after_save);
+                }
+                FileDialogKind::ExportCrossRef(fmt) => {
+                    self.finish_export_cross_ref(fmt, picked);
                 }
             }
         }
@@ -700,6 +767,16 @@ impl eframe::App for ConstructorApp {
                 if ev.oscillation_alert {
                     self.show_oscillation_alert();
                 }
+                if let Some((board_id, ch)) = ev.rename_board_channel {
+                    if let Some(board) = self.workspace.board_by_id(board_id) {
+                        self.active_dialog = Some(ActiveDialog::RenameChannels {
+                            board_id,
+                            focus_idx: ch,
+                            labels: board.channel_labels.clone(),
+                            focus_requested: false,
+                        });
+                    }
+                }
                 if ev.blocked_delete_occupied_board {
                     let s = i18n::tr(self.language);
                     self.show_error(s.title_info, s.err_remove_wires_first);
@@ -753,6 +830,7 @@ impl eframe::App for ConstructorApp {
             ctx,
             &mut self.active_dialog,
             &mut self.custom_colors,
+            &self.workspace,
             self.language,
         );
         match outcome {
@@ -775,6 +853,22 @@ impl eframe::App for ConstructorApp {
             DialogOutcome::ColorChosen(col) => {
                 self.workspace.active_wire_color = col;
                 self.active_dialog = None;
+            }
+            DialogOutcome::ChannelsRenamed { board_id, labels } => {
+                if let Some(board) = self.workspace.board_by_id_mut(board_id) {
+                    board.channel_labels = labels;
+                }
+                self.active_dialog = None;
+            }
+            DialogOutcome::ExportCrossRef(fmt) => {
+                self.start_export_cross_ref(ctx, fmt);
+            }
+            DialogOutcome::CopyCrossRefMarkdown => {
+                let tables = cross_ref::build_cross_reference(&self.workspace, self.language);
+                let md = cross_ref::export_markdown(&tables, self.language);
+                ctx.copy_text(md);
+                let s = i18n::tr(self.language);
+                self.set_status_hint(s.xref_copied_ok, false);
             }
         }
     }

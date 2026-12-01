@@ -57,6 +57,7 @@ pub struct CanvasEvents {
     pub hovered_chip: Option<usize>,
     pub hovered_chip_pin: Option<usize>,
     pub clicked_chip: Option<usize>,
+    pub rename_board_channel: Option<(i32, usize)>,
 }
 
 /// Render the scrollable, zoomable `2000 × 1500` canvas and run the interaction state machine.
@@ -206,9 +207,10 @@ pub fn show_canvas(
             }
         }
 
-        // 3. All TTL ICs
-        for chip in &ws.chips {
-            render_boards::draw_chip(&painter, tf, chip);
+        // 3. All TTL ICs (with duplicate #1/#2 ordinals matching Cross Reference ordering)
+        let dup_ordinals = compute_duplicate_chip_ordinals(ws);
+        for (idx, chip) in ws.chips.iter().enumerate() {
+            render_boards::draw_chip(&painter, tf, chip, dup_ordinals[idx]);
         }
 
         // 3.5. Hover glow on editable wire segment
@@ -605,38 +607,46 @@ fn handle_mouse(
                         }
                     }
                 }
-            } else if right_pressed && press_inside && !ws.power_on {
-                for idx in (0..ws.chips.len()).rev() {
-                    if ws.chips[idx].hit_test(cx, cy) {
-                        events.undo_snapshot = Some(ws.clone());
-                        ws.remove_chip(idx);
-                        events.modified = true;
-                        return;
-                    }
-                }
-                for idx in (0..ws.wires.len()).rev() {
-                    if ws.wires[idx].hit_test_interior(cx, cy).is_some() {
-                        events.undo_snapshot = Some(ws.clone());
-                        ws.remove_wire(idx);
-                        events.modified = true;
-                        return;
-                    }
-                }
-                for idx in (1..ws.boards.len()).rev() {
-                    if ws.boards[idx].hit_drag_handle(cx, cy) {
-                        if !ws.boards[idx].is_clean() {
-                            events.blocked_delete_occupied_board = true;
-                        } else if idx == 1 && ws.boards[idx].kind == BoardKind::Temporizadores {
+            } else if right_pressed && press_inside {
+                if !ws.power_on {
+                    for idx in (0..ws.chips.len()).rev() {
+                        if ws.chips[idx].hit_test(cx, cy) {
                             events.undo_snapshot = Some(ws.clone());
-                            ws.boards[idx].visible = false;
+                            ws.remove_chip(idx);
                             events.modified = true;
-                        } else {
-                            events.undo_snapshot = Some(ws.clone());
-                            ws.boards.remove(idx);
-                            ws.rebuild_netlist();
-                            ws.run_simulation();
-                            events.modified = true;
+                            return;
                         }
+                    }
+                    for idx in (0..ws.wires.len()).rev() {
+                        if ws.wires[idx].hit_test_interior(cx, cy).is_some() {
+                            events.undo_snapshot = Some(ws.clone());
+                            ws.remove_wire(idx);
+                            events.modified = true;
+                            return;
+                        }
+                    }
+                    for idx in (1..ws.boards.len()).rev() {
+                        if ws.boards[idx].hit_drag_handle(cx, cy) {
+                            if !ws.boards[idx].is_clean() {
+                                events.blocked_delete_occupied_board = true;
+                            } else if idx == 1 && ws.boards[idx].kind == BoardKind::Temporizadores {
+                                events.undo_snapshot = Some(ws.clone());
+                                ws.boards[idx].visible = false;
+                                events.modified = true;
+                            } else {
+                                events.undo_snapshot = Some(ws.clone());
+                                ws.boards.remove(idx);
+                                ws.rebuild_netlist();
+                                ws.run_simulation();
+                                events.modified = true;
+                            }
+                            return;
+                        }
+                    }
+                }
+                for b in ws.boards.iter().rev() {
+                    if let Some(ch) = b.channel_at(cx, cy) {
+                        events.rename_board_channel = Some((b.id, ch));
                         return;
                     }
                 }
@@ -781,4 +791,35 @@ fn handle_mouse(
             }
         }
     }
+}
+
+/// Assign 1-based `#1`, `#2`, ... ordinals only for chip part numbers that appear more than once
+/// on the workspace, ordered left-to-right to match the Cross Reference table.
+fn compute_duplicate_chip_ordinals(ws: &Workspace) -> Vec<Option<usize>> {
+    use std::collections::HashMap;
+    let mut counts: HashMap<i32, usize> = HashMap::new();
+    for c in &ws.chips {
+        *counts.entry(c.menu_id).or_insert(0) += 1;
+    }
+    let mut order: Vec<usize> = (0..ws.chips.len()).collect();
+    order.sort_by_key(|&i| {
+        let c = &ws.chips[i];
+        (
+            c.protoboard_id,
+            c.mounted_col.unwrap_or(usize::MAX),
+            c.x,
+            c.y,
+        )
+    });
+    let mut seen: HashMap<i32, usize> = HashMap::new();
+    let mut out = vec![None; ws.chips.len()];
+    for idx in order {
+        let mid = ws.chips[idx].menu_id;
+        if counts.get(&mid).copied().unwrap_or(0) > 1 {
+            let n = seen.entry(mid).or_insert(0);
+            *n += 1;
+            out[idx] = Some(*n);
+        }
+    }
+    out
 }
