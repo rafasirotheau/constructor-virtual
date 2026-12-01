@@ -259,6 +259,8 @@ const PINNED_WIRE_COLORS: &[(&str, &str, &str, ColorRef)] = &[
 pub struct ToolbarState<'a> {
     pub lang: Language,
     pub active_wire_color: ColorRef,
+    /// Up to 6 recently used non-red/non-black wire colors (shown after Red and Black, max 8 total).
+    pub recent_wire_colors: &'a [ColorRef],
     pub can_undo: bool,
     pub can_redo: bool,
     pub diagram_open: bool,
@@ -372,6 +374,13 @@ pub fn show_toolbar(ui: &mut Ui, state: ToolbarState<'_>) -> Option<MenuCommand>
             };
             if draw_quick_color_swatch(ui, preset, preset == state.active_wire_color, tip) {
                 cmd = Some(MenuCommand::SetWireColor(preset));
+            }
+        }
+        for &recent in state.recent_wire_colors.iter().take(6) {
+            let (r, g, b) = recent.to_rgb();
+            let tip = format!("#{r:02X}{g:02X}{b:02X}");
+            if draw_quick_color_swatch(ui, recent, recent == state.active_wire_color, &tip) {
+                cmd = Some(MenuCommand::SetWireColor(recent));
             }
         }
         ui.spacing_mut().item_spacing.x = 3.5;

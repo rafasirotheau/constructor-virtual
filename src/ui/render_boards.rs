@@ -1045,16 +1045,30 @@ pub fn draw_cable(painter: &Painter, tf: CanvasTransform, cable: &Cable) {
     let inner_w = ((cable.width.max(3) as f32 - 2.0).max(1.5)) * tf.zoom;
     let color = cable.color.to_color32();
 
+    // Give black & very dark wires a subtle light-gray outer outline so they stay visible
+    // when crossing dark terminal holes or other black wires.
+    let (r, g, b) = (color.r(), color.g(), color.b());
+    let luma = 0.299 * (r as f32) + 0.587 * (g as f32) + 0.114 * (b as f32);
+    let is_very_dark = luma < 50.0 && r.max(g).max(b) < 110;
+    let outer_col = if is_very_dark {
+        Color32::from_rgb(152, 158, 166)
+    } else {
+        Color32::BLACK
+    };
+
     for seg in pts.windows(2) {
-        painter.line_segment([seg[0], seg[1]], Stroke::new(outer_w, Color32::BLACK));
+        painter.line_segment([seg[0], seg[1]], Stroke::new(outer_w, outer_col));
     }
     for seg in pts.windows(2) {
         painter.line_segment([seg[0], seg[1]], Stroke::new(inner_w, color));
     }
     if let (Some(&first), Some(&last)) = (pts.first(), pts.last()) {
+        // Metallic ferrule ring around every wire termination for crisp contrast against dark holes
+        let ferrule_ring = Color32::from_rgb(224, 228, 232);
         for endpoint in [first, last] {
-            painter.circle_filled(endpoint, outer_w * 0.5, Color32::BLACK);
+            painter.circle_filled(endpoint, outer_w * 0.5, outer_col);
             painter.circle_filled(endpoint, inner_w * 0.5, color);
+            painter.circle_stroke(endpoint, outer_w * 0.5, tf.stroke(1.1, ferrule_ring));
         }
     }
 }

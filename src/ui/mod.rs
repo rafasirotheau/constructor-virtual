@@ -21,6 +21,7 @@ use crate::ui::dialogs::{ActiveDialog, DialogOutcome, MsgKind, PendingAction};
 use crate::ui::menu::{MenuCommand, ToolbarState};
 
 const MAX_UNDO_HISTORY: usize = 64;
+const MAX_RECENT_WIRE_COLORS: usize = 6;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 2.0;
 
@@ -62,6 +63,8 @@ pub struct ConstructorApp {
     title_mode: TitleMode,
     pub window_title: String,
     pub custom_colors: [ColorRef; 16],
+    /// Up to 6 recently used non-red/non-black wire colors (shown alongside pinned Red & Black).
+    pub recent_wire_colors: Vec<ColorRef>,
     pub interaction_mode: InteractionMode,
     pub active_dialog: Option<ActiveDialog>,
     pending_file_dialog: Option<PendingFileDialog>,
@@ -91,6 +94,7 @@ impl Default for ConstructorApp {
             title_mode: TitleMode::Initial,
             window_title: initial_title,
             custom_colors: dialogs::default_custom_colors(),
+            recent_wire_colors: Vec::new(),
             interaction_mode: InteractionMode::Idle,
             active_dialog: None,
             pending_file_dialog: None,
@@ -130,6 +134,41 @@ impl ConstructorApp {
         });
     }
 
+    /// Record a wire color actually used on the simulator into the quick-select strip
+    /// (Red and Black are always pinned; up to 6 additional colors are kept, max 8 total).
+    pub fn record_used_wire_color(&mut self, color: ColorRef) {
+        let red = ColorRef::from_rgb(255, 0, 0);
+        let black = ColorRef::from_rgb(0, 0, 0);
+        if color == red || color == black {
+            return;
+        }
+        if self.recent_wire_colors.contains(&color) {
+            return;
+        }
+        if self.recent_wire_colors.len() >= MAX_RECENT_WIRE_COLORS {
+            self.recent_wire_colors.remove(0);
+        }
+        self.recent_wire_colors.push(color);
+    }
+
+    /// Prune any dynamic wire colors that no longer have any wires on the canvas,
+    /// and backfill (up to 6) from existing wires (e.g. after Undo/Redo).
+    /// Red and Black remain pinned separately and are never removed.
+    pub fn sync_recent_wire_colors(&mut self) {
+        let red = ColorRef::from_rgb(255, 0, 0);
+        let black = ColorRef::from_rgb(0, 0, 0);
+        self.recent_wire_colors
+            .retain(|c| self.workspace.wires.iter().any(|w| w.color == *c));
+        for w in &self.workspace.wires {
+            if self.recent_wire_colors.len() >= MAX_RECENT_WIRE_COLORS {
+                break;
+            }
+            if w.color != red && w.color != black && !self.recent_wire_colors.contains(&w.color) {
+                self.recent_wire_colors.push(w.color);
+            }
+        }
+    }
+
     fn push_undo_snapshot(&mut self, snapshot: Workspace) {
         if self.undo_stack.len() >= MAX_UNDO_HISTORY {
             self.undo_stack.remove(0);
@@ -150,6 +189,7 @@ impl ConstructorApp {
             self.workspace.active_wire_color = keep_color;
             self.workspace.rebuild_netlist();
             self.workspace.run_simulation();
+            self.sync_recent_wire_colors();
             self.redo_stack.push(current);
             self.is_modified = true;
         }
@@ -167,6 +207,7 @@ impl ConstructorApp {
             self.workspace.active_wire_color = keep_color;
             self.workspace.rebuild_netlist();
             self.workspace.run_simulation();
+            self.sync_recent_wire_colors();
             self.undo_stack.push(current);
             self.is_modified = true;
         }
@@ -338,6 +379,12 @@ impl ConstructorApp {
                 self.workspace.initialize_default();
                 self.undo_stack.clear();
                 self.redo_stack.clear();
+                self.recent_wire_colors.clear();
+                let loaded_colors: Vec<ColorRef> =
+                    self.workspace.wires.iter().map(|w| w.color).collect();
+                for col in loaded_colors {
+                    self.record_used_wire_color(col);
+                }
                 self.interaction_mode = InteractionMode::Idle;
                 self.is_new_circuit = true;
                 self.is_modified = false;
@@ -405,6 +452,12 @@ impl ConstructorApp {
                 self.workspace.active_wire_color = keep_color;
                 self.undo_stack.clear();
                 self.redo_stack.clear();
+                self.recent_wire_colors.clear();
+                let loaded_colors: Vec<ColorRef> =
+                    self.workspace.wires.iter().map(|w| w.color).collect();
+                for col in loaded_colors {
+                    self.record_used_wire_color(col);
+                }
                 self.interaction_mode = InteractionMode::Idle;
                 self.is_new_circuit = false;
                 self.is_modified = false;
@@ -663,6 +716,7 @@ impl eframe::App for ConstructorApp {
                 ToolbarState {
                     lang,
                     active_wire_color,
+                    recent_wire_colors: &self.recent_wire_colors,
                     can_undo,
                     can_redo,
                     diagram_open,
@@ -761,7 +815,11 @@ impl eframe::App for ConstructorApp {
                 if let Some(snap) = ev.undo_snapshot {
                     self.push_undo_snapshot(snap);
                 }
+                if let Some(col) = ev.wire_created_color {
+                    self.record_used_wire_color(col);
+                }
                 if ev.modified {
+                    self.sync_recent_wire_colors();
                     self.is_modified = true;
                 }
                 if ev.oscillation_alert {

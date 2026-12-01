@@ -984,3 +984,69 @@ fn test_channel_renaming_and_cross_reference_exports() {
     let xls = export_excel_xls(&report, Language::PtBr);
     assert!(xls.contains("ss:Name=\"CI x Protoboard\"") && xls.contains("ss:Name=\"CI x CI\""));
 }
+
+#[test]
+fn test_dynamic_quick_wire_color_palette_cap_and_pinned_red_black() {
+    use constructor_virtual::ui::ConstructorApp;
+
+    let mut app = ConstructorApp::default();
+    // Starts empty (only Red & Black are shown by default)
+    assert!(app.recent_wire_colors.is_empty());
+
+    // Red and Black are pinned and must never be duplicated in recent_wire_colors
+    app.record_used_wire_color(ColorRef::from_rgb(255, 0, 0));
+    app.record_used_wire_color(ColorRef::from_rgb(0, 0, 0));
+    assert!(app.recent_wire_colors.is_empty());
+
+    // Add 6 distinct colors -> all 6 stored (8 total with Red & Black)
+    let colors = [
+        ColorRef::from_rgb(0, 0, 255),
+        ColorRef::from_rgb(0, 160, 0),
+        ColorRef::from_rgb(255, 140, 0),
+        ColorRef::from_rgb(235, 200, 0),
+        ColorRef::from_rgb(150, 40, 210),
+        ColorRef::from_rgb(0, 180, 180),
+    ];
+    for c in colors {
+        app.record_used_wire_color(c);
+    }
+    assert_eq!(app.recent_wire_colors.len(), 6);
+
+    // Re-using an already-present color keeps count at 6 without duplicating
+    app.record_used_wire_color(colors[2]);
+    assert_eq!(app.recent_wire_colors.len(), 6);
+
+    // Adding a 7th distinct color evicts the oldest (colors[0]) so max remains 6 (+ Red & Black = 8)
+    let seventh = ColorRef::from_rgb(255, 105, 180);
+    app.record_used_wire_color(seventh);
+    assert_eq!(app.recent_wire_colors.len(), 6);
+    assert!(!app.recent_wire_colors.contains(&colors[0]));
+    assert_eq!(*app.recent_wire_colors.last().unwrap(), seventh);
+
+    // Removing all wires of a color prunes it from the dynamic list on sync_recent_wire_colors()
+    let proto_id = app.workspace.add_board(BoardKind::Protoboard);
+    let teal = ColorRef::from_rgb(0, 128, 128);
+    let a = PortRef {
+        board_id: proto_id,
+        port_idx: Board::protoboard_upper_port(0, 0),
+    };
+    let b = PortRef {
+        board_id: proto_id,
+        port_idx: Board::protoboard_upper_port(1, 0),
+    };
+    let start = app
+        .workspace
+        .board_by_id(proto_id)
+        .unwrap()
+        .port_center(a.port_idx);
+    let cable = Cable::start_new(start, proto_id, a.port_idx, teal);
+    assert!(app.workspace.connect_wire(cable, b));
+    app.record_used_wire_color(teal);
+    app.sync_recent_wire_colors();
+    assert_eq!(app.recent_wire_colors, vec![teal]);
+
+    // Remove the only teal wire -> teal must be removed from dynamic list immediately
+    app.workspace.remove_wire(0);
+    app.sync_recent_wire_colors();
+    assert!(app.recent_wire_colors.is_empty());
+}

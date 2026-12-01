@@ -57,6 +57,7 @@ pub struct CanvasEvents {
     pub hovered_chip: Option<usize>,
     pub hovered_chip_pin: Option<usize>,
     pub clicked_chip: Option<usize>,
+    pub wire_created_color: Option<crate::model::ColorRef>,
     pub rename_board_channel: Option<(i32, usize)>,
 }
 
@@ -730,9 +731,11 @@ fn handle_mouse(
                         let same_hole = cable.board_id_a == target_port.board_id
                             && cable.port_idx_a == Some(target_port.port_idx);
                         if !same_hole {
+                            let wire_col = cable.color;
                             match ws.connect_wire_checked(cable, target_port) {
                                 Ok(()) => {
                                     events.undo_snapshot = Some(snapshot);
+                                    events.wire_created_color = Some(wire_col);
                                     events.modified = true;
                                 }
                                 Err(reason) => {
