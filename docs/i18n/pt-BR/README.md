@@ -8,7 +8,7 @@ Um simulador de protoboard e circuitos lógicos digitais multiplataforma e de c�
 [![Latest Release](https://img.shields.io/github/v/release/rafasirotheau/constructor-virtual)](https://github.com/rafasirotheau/constructor-virtual/releases/latest)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](../../../LICENSE)
 
-![Área de trabalho da protoboard com os CIs 74LS86 e 74LS08 e a janela interativa de Diagrama Interno / Pinagem](../../images/workspace-pinout.jpg)
+![Área de trabalho da protoboard com os CIs 74LS86 e 74LS08 e a janela interativa de Diagrama Interno / Pinagem](../../images/workspace-pinout-pt-br.jpg)
 
 ---
 
@@ -58,7 +58,7 @@ O Construtor Virtual é uma **bancada virtual interativa de eletrônica digital*
   - Oclusão estrita em Z-order entre placas sobrepostas e arrasto por zona segura do chassi (margem de segurança de 4 px ao redor dos terminais).
   - Menu de contexto ao clicar com o botão direito nas placas (`Renomear canais...` / `Remover placa`) + dicas contextuais na barra de status + Guia Rápido (`F1` / `?`).
 
-![Tabela de Referência Cruzada exibindo ligações CI x Protoboard com opções de exportação em CSV, Markdown e Excel](../../images/cross-reference.jpg)
+![Tabela de Referência Cruzada exibindo ligações CI x Protoboard com opções de exportação em CSV, Markdown e Excel](../../images/cross-reference-pt-br.jpg)
 
 ---
 
