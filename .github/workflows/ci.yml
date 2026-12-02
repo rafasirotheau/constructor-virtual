@@ -17,6 +17,9 @@ permissions:
   contents: read
   pull-requests: read
 
+env:
+  GIT_DEFAULT_HASH: sha256
+
 jobs:
   pr-title:
     name: Semantic PR Title
@@ -45,7 +48,7 @@ jobs:
     name: Format & Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Linux GUI dependencies
         run: |
@@ -82,7 +85,7 @@ jobs:
           - macos-latest
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Linux GUI dependencies
         if: runner.os == 'Linux'
