@@ -1,5 +1,7 @@
 # Constructor Virtual (Rust Clean-Room Edition)
 
+🌐 **English** | [Português (Brasil)](docs/i18n/pt-BR/README.md)
+
 A cross-platform, open-source digital logic breadboard simulator written in **Rust** (`eframe`/`egui`), providing a clean-room reimplementation of **Constructor Virtual de Circuitos Digitales 0.9.7** with full `.txt` circuit file compatibility and modern quality-of-life improvements.
 
 [![CI](https://github.com/rafasirotheau/constructor-virtual/actions/workflows/ci.yml/badge.svg)](https://github.com/rafasirotheau/constructor-virtual/actions/workflows/ci.yml)
@@ -34,6 +36,8 @@ The behavioral specification in [`docs/SPEC.md`](docs/SPEC.md) and the clean-roo
 ## Key Features & Improvements
 
 ### Core Simulator (Full 0.9.7 Parity)
+Constructor Virtual is an interactive **virtual digital electronics workbench**: place a solderless breadboard (protoboard), plug in standard **74LSxx TTL integrated circuits**, wire them up to a 5V DC power supply, toggle switches, pushbuttons, clock timers, LEDs, and 7-segment displays, and test digital logic circuits in real time before building them on physical hardware.
+
 - **88 TTL 74LSxx ICs**: basic logic gates, encoders, decoders (`7447` & `74247`), multiplexers, `74181` ALU, `74280` parity generator, `7485` magnitude comparator, `7483A`/`74283` adders, `74170` register file, flip-flops, latches, shift registers, and synchronous/asynchronous counters.
 - **8 Interactive Board Types**: 5V DC Power Supply, Breadboard (Protoboard), Toggle Switches, Pushbuttons, LEDs, 7-Segment Displays (common-anode active-LOW), 4-Channel Clock Timer, and Programmable `4 × 8 × 4` PLA.
 - **Electrical Safety & Physics**: Union-find netlist engine, short-circuit and bus-contention rejection with diagnostic explanations, 1000-iteration feedback oscillation detection, and 47 ms timer stepping.
