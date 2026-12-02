@@ -140,3 +140,29 @@ jobs:
 
       - name: Build release binary
         run: cargo build --locked --release
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, linux, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all required CI jobs passed or were skipped
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: |
+          echo "changes=${CHANGES_RESULT} linux=${LINUX_RESULT} build=${BUILD_RESULT}"
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Detect Changes job did not succeed (${CHANGES_RESULT})"
+            exit 1
+          fi
+          if [ "$LINUX_RESULT" != "success" ] && [ "$LINUX_RESULT" != "skipped" ]; then
+            echo "::error::Linux job failed (${LINUX_RESULT})"
+            exit 1
+          fi
+          if [ "$BUILD_RESULT" != "success" ] && [ "$BUILD_RESULT" != "skipped" ]; then
+            echo "::error::Cross-platform build failed (${BUILD_RESULT})"
+            exit 1
+          fi
