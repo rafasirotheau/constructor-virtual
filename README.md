@@ -2,7 +2,11 @@
 
 A cross-platform, open-source digital logic breadboard simulator written in **Rust** (`eframe`/`egui`), providing a clean-room reimplementation of **Constructor Virtual de Circuitos Digitales 0.9.7** with full `.txt` circuit file compatibility and modern quality-of-life improvements.
 
+[![CI](https://github.com/rafasirotheau/constructor-virtual/actions/workflows/ci.yml/badge.svg)](https://github.com/rafasirotheau/constructor-virtual/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/rafasirotheau/constructor-virtual)](https://github.com/rafasirotheau/constructor-virtual/releases/latest)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
+
+![Breadboard workspace with 74LS86 and 74LS08 ICs and the live Internal Diagram / Pinout window](docs/images/workspace-pinout.jpg)
 
 ---
 
@@ -49,6 +53,8 @@ The behavioral specification in [`docs/SPEC.md`](docs/SPEC.md) and the clean-roo
   - Dynamic quick-select wire color strip (pinned Red & Black + up to 6 active colors auto-pruned when unused).
   - Strict foreground Z-order board occlusion and safe-zone chassis dragging (with a 4 px terminal safety margin).
   - Right-click board context menu (`Rename channels...` / `Remove board`) + context-sensitive status bar hints + `F1` / `?` Quick Guide.
+
+![Cross Reference Table showing IC x Breadboard wiring with CSV, Markdown, and Excel export buttons](docs/images/cross-reference.jpg)
 
 ---
 
