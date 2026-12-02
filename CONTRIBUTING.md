@@ -1,5 +1,7 @@
 # Contributing to Constructor Virtual
 
+🌐 **English** | [Português (Brasil)](docs/i18n/pt-BR/CONTRIBUTING.md)
+
 Thank you for considering contributing! Whether you are fixing a bug in a 74LSxx IC, improving UI ergonomics, adding a translation, or writing tests, your help is appreciated.
 
 ## Code of Conduct

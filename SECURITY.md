@@ -1,5 +1,7 @@
 # Security Policy
 
+🌐 **English** | [Português (Brasil)](docs/i18n/pt-BR/SECURITY.md)
+
 ## Supported Versions
 
 Only the latest release on `master` is actively maintained with bug and security fixes.
