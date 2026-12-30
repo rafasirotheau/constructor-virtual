@@ -1,15 +1,15 @@
 use egui::{CursorIcon, Sense, Ui, Vec2};
 
 use crate::i18n::{self, Language};
-use crate::model::board::BoardKind;
+use crate::model::board::{Board, BoardKind};
 use crate::model::wire::Cable;
-use crate::model::{LogicState, PortRef, PortType};
+use crate::model::{ColorRef, LogicState, PortRef, PortType};
 use crate::sim::{
     ChipMountRejectReason, ConnectRejectReason, Workspace, CANVAS_HEIGHT, CANVAS_WIDTH,
 };
 use crate::ui::render_boards::{self, CanvasTransform};
 
-/// Active mouse interaction mode (`ClientWndProc` state machine, `CLONE_SPEC.md` §3.3).
+/// Active mouse interaction mode (`ClientWndProc` state machine, `docs/SPEC.md` §3.3).
 #[derive(Debug, Clone)]
 pub enum InteractionMode {
     Idle,
@@ -68,7 +68,7 @@ pub struct CanvasEvents {
     /// Chip left-clicked on canvas (allows selecting it in the open IC Diagram window).
     pub clicked_chip: Option<usize>,
     /// Color of a newly committed wire (so it can be added to the quick-select palette).
-    pub wire_created_color: Option<crate::model::ColorRef>,
+    pub wire_created_color: Option<ColorRef>,
     /// Right-clicking a board opens its context menu (Rename channels / Remove board).
     pub board_context_menu: Option<BoardContextRequest>,
     /// Context-sensitive status bar hint based on the current hover target or interaction.
@@ -283,37 +283,19 @@ pub fn show_canvas(
 
         // 6. Live Hover Inspector Tooltip (ports, mounted ICs, editable wires)
         if !modal_open && matches!(mode, InteractionMode::Idle) {
+            let tip = |id: &str, text: &str| {
+                egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), egui::Id::new(id), |ui| {
+                    ui.label(text);
+                });
+            };
             if let Some(pref) = hovered_port {
                 if let Some(text) = format_port_tooltip(ws, pref, lang) {
-                    egui::show_tooltip_at_pointer(
-                        ui.ctx(),
-                        ui.layer_id(),
-                        egui::Id::new("port_inspector_tip"),
-                        |ui| {
-                            ui.label(text);
-                        },
-                    );
+                    tip("port_inspector_tip", &text);
                 }
             } else if let Some(cidx) = hovered_chip {
-                let text = format_chip_tooltip(ws, cidx, lang);
-                egui::show_tooltip_at_pointer(
-                    ui.ctx(),
-                    ui.layer_id(),
-                    egui::Id::new("chip_inspector_tip"),
-                    |ui| {
-                        ui.label(text);
-                    },
-                );
+                tip("chip_inspector_tip", &format_chip_tooltip(ws, cidx, lang));
             } else if hovered_wire.is_some() {
-                let s = i18n::tr(lang);
-                egui::show_tooltip_at_pointer(
-                    ui.ctx(),
-                    ui.layer_id(),
-                    egui::Id::new("wire_inspector_tip"),
-                    |ui| {
-                        ui.label(s.insp_wire_hint);
-                    },
-                );
+                tip("wire_inspector_tip", s.insp_wire_hint);
             }
         }
     });
@@ -328,19 +310,18 @@ fn format_port_tooltip(ws: &Workspace, pref: PortRef, lang: Language) -> Option<
 
     let location = match board.kind {
         BoardKind::Protoboard => {
-            if pref.port_idx < 320 {
-                let col = pref.port_idx / 5 + 1;
-                let row = ['A', 'B', 'C', 'D', 'E'][pref.port_idx % 5];
+            if pref.port_idx < 640 {
+                let (rows, idx) = if pref.port_idx < 320 {
+                    (['A', 'B', 'C', 'D', 'E'], pref.port_idx)
+                } else {
+                    (['F', 'G', 'H', 'I', 'J'], pref.port_idx - 320)
+                };
                 format!(
                     "Protoboard • {} {}, {} {}",
-                    s.insp_col, col, s.insp_row, row
-                )
-            } else if pref.port_idx < 640 {
-                let col = (pref.port_idx - 320) / 5 + 1;
-                let row = ['F', 'G', 'H', 'I', 'J'][(pref.port_idx - 320) % 5];
-                format!(
-                    "Protoboard • {} {}, {} {}",
-                    s.insp_col, col, s.insp_row, row
+                    s.insp_col,
+                    idx / 5 + 1,
+                    s.insp_row,
+                    rows[idx % 5]
                 )
             } else {
                 let rail = (pref.port_idx - 640) / 60;
@@ -360,33 +341,23 @@ fn format_port_tooltip(ws: &Workspace, pref: PortRef, lang: Language) -> Option<
                 "5V DC • GND (-)".to_string()
             }
         }
-        BoardKind::Interruptores => {
-            if pref.port_idx == 24 {
-                format!("{} • Vcc", s.board_switches)
-            } else if pref.port_idx == 25 {
-                format!("{} • GND", s.board_switches)
+        BoardKind::Interruptores | BoardKind::Pulsadores => {
+            let name = if board.kind == BoardKind::Interruptores {
+                s.board_switches
             } else {
-                let ch = pref.port_idx / 3;
-                let lbl = board.channel_labels[ch].trim();
-                if lbl.is_empty() {
-                    format!("{} • #{ch}", s.board_switches)
-                } else {
-                    format!("{} • {lbl}", s.board_switches)
-                }
-            }
-        }
-        BoardKind::Pulsadores => {
-            if pref.port_idx == 24 {
-                format!("{} • Vcc", s.board_pushbuttons)
-            } else if pref.port_idx == 25 {
-                format!("{} • GND", s.board_pushbuttons)
-            } else {
-                let ch = pref.port_idx / 3;
-                let lbl = board.channel_labels[ch].trim();
-                if lbl.is_empty() {
-                    format!("{} • #{ch}", s.board_pushbuttons)
-                } else {
-                    format!("{} • {lbl}", s.board_pushbuttons)
+                s.board_pushbuttons
+            };
+            match pref.port_idx {
+                24 => format!("{name} • Vcc"),
+                25 => format!("{name} • GND"),
+                idx => {
+                    let ch = idx / 3;
+                    let lbl = board.channel_labels[ch].trim();
+                    if lbl.is_empty() {
+                        format!("{name} • #{ch}")
+                    } else {
+                        format!("{name} • {lbl}")
+                    }
                 }
             }
         }
@@ -536,38 +507,36 @@ fn handle_mouse(
                         }
                     }
                     // 3. Hit-test topmost Board drag handle
+                    let start_board_drag =
+                        |ws: &Workspace, board_id: i32| InteractionMode::DraggingBoard {
+                            board_id,
+                            last_x: cx,
+                            last_y: cy,
+                            moved: false,
+                            snapshot: ws.clone(),
+                        };
                     if let Some(b) = ws.topmost_board_at(cx, cy) {
                         if b.hit_drag_handle(cx, cy) {
-                            let bid = b.id;
-                            let snapshot = ws.clone();
-                            *mode = InteractionMode::DraggingBoard {
-                                board_id: bid,
-                                last_x: cx,
-                                last_y: cy,
-                                moved: false,
-                                snapshot,
-                            };
+                            *mode = start_board_drag(ws, b.id);
                             return;
                         }
                     }
                     // 4. Hit-test any unoccupied port on the topmost Board -> start CreatingWire
                     if let Some(pref) = ws.port_at(cx, cy) {
                         if let Some(board) = ws.board_by_id(pref.board_id) {
-                            if !board.ports[pref.port_idx].occupied {
-                                let snapshot = ws.clone();
-                                let start = board.port_center(pref.port_idx);
+                            if board.ports[pref.port_idx].occupied {
+                                events.wire_rejected = Some(ConnectRejectReason::PortOccupied);
+                            } else {
                                 let cable = Cable::start_new(
-                                    start,
+                                    board.port_center(pref.port_idx),
                                     pref.board_id,
                                     pref.port_idx,
                                     ws.active_wire_color,
                                 );
+                                let snapshot = ws.clone();
                                 *mode = InteractionMode::CreatingWire { cable, snapshot };
-                                return;
-                            } else {
-                                events.wire_rejected = Some(ConnectRejectReason::PortOccupied);
-                                return;
                             }
+                            return;
                         }
                     }
                     // 5. Hit-test existing Wire editable interior segment
@@ -585,29 +554,14 @@ fn handle_mouse(
                     }
                     // 6. Hit-test TableroPLA switch/fuse (only if topmost)
                     if let Some(bidx) = ws.topmost_board_idx_at(cx, cy) {
-                        let b = &mut ws.boards[bidx];
-                        if b.kind == BoardKind::Pla {
-                            let lx = cx - b.x;
-                            let ly = cy - b.y;
-                            if let Some(pla) = &mut b.pla {
-                                if pla.click_local(lx, ly) {
-                                    return;
-                                }
-                            }
+                        if click_pla(&mut ws.boards[bidx], cx, cy) {
+                            return;
                         }
                     }
                     // 7. Safe-Zone Chassis Drag on topmost Board (away from terminals & controls)
                     if let Some(b) = ws.topmost_board_at(cx, cy) {
                         if b.can_drag_at(cx, cy) {
-                            let bid = b.id;
-                            let snapshot = ws.clone();
-                            *mode = InteractionMode::DraggingBoard {
-                                board_id: bid,
-                                last_x: cx,
-                                last_y: cy,
-                                moved: false,
-                                snapshot,
-                            };
+                            *mode = start_board_drag(ws, b.id);
                         }
                     }
                 } else {
@@ -653,12 +607,7 @@ fn handle_mouse(
                                 }
                             }
                             BoardKind::Pla => {
-                                let b = &mut ws.boards[bidx];
-                                let lx = cx - b.x;
-                                let ly = cy - b.y;
-                                if let Some(pla) = &mut b.pla {
-                                    if pla.click_local(lx, ly) {}
-                                }
+                                click_pla(&mut ws.boards[bidx], cx, cy);
                             }
                             _ => {}
                         }
@@ -841,6 +790,15 @@ fn handle_mouse(
             }
         }
     }
+}
+
+/// Forward a canvas click to a PLA board's switches/fuses. Returns true if one was toggled.
+fn click_pla(board: &mut Board, cx: i32, cy: i32) -> bool {
+    let (lx, ly) = (cx - board.x, cy - board.y);
+    board
+        .pla
+        .as_mut()
+        .is_some_and(|pla| pla.click_local(lx, ly))
 }
 
 /// Assign 1-based `#1`, `#2`, ... ordinals only for chip part numbers that appear more than once

@@ -166,39 +166,19 @@ fn draw_protoboard(painter: &Painter, tf: CanvasTransform, rect: Rect, board: &B
     // Row labels A..E and F..J
     let font = tf.font_mono(9.5);
     let label_col = Color32::from_rgb(90, 90, 82);
-    for (r, ch) in ['A', 'B', 'C', 'D', 'E'].iter().enumerate() {
-        let y = 66.0 + 13.0 * r as f32;
-        painter.text(
-            tf.pt(12.0, y),
-            Align2::CENTER_CENTER,
-            ch.to_string(),
-            font.clone(),
-            label_col,
-        );
-        painter.text(
-            tf.pt(864.0, y),
-            Align2::CENTER_CENTER,
-            ch.to_string(),
-            font.clone(),
-            label_col,
-        );
-    }
-    for (r, ch) in ['F', 'G', 'H', 'I', 'J'].iter().enumerate() {
-        let y = 157.0 + 13.0 * r as f32;
-        painter.text(
-            tf.pt(12.0, y),
-            Align2::CENTER_CENTER,
-            ch.to_string(),
-            font.clone(),
-            label_col,
-        );
-        painter.text(
-            tf.pt(864.0, y),
-            Align2::CENTER_CENTER,
-            ch.to_string(),
-            font.clone(),
-            label_col,
-        );
+    for (top_y, rows) in [(66.0, "ABCDE"), (157.0, "FGHIJ")] {
+        for (r, ch) in rows.chars().enumerate() {
+            let y = top_y + 13.0 * r as f32;
+            for x in [12.0, 864.0] {
+                painter.text(
+                    tf.pt(x, y),
+                    Align2::CENTER_CENTER,
+                    ch,
+                    font.clone(),
+                    label_col,
+                );
+            }
+        }
     }
 
     // Column markers 1, 5, 10, ..., 60
@@ -327,7 +307,15 @@ fn draw_dc_supply(painter: &Painter, tf: CanvasTransform, rect: Rect, board: &Bo
     );
 }
 
-fn draw_switches_board(painter: &Painter, tf: CanvasTransform, rect: Rect, board: &Board) {
+/// Shared chassis of the 206x81 switch / pushbutton / timer modules: side drag handles, labelled
+/// Vcc (`vcc_idx`) and GND (`vcc_idx + 1`) terminals, and every port hole.
+fn draw_rail_module(
+    painter: &Painter,
+    tf: CanvasTransform,
+    rect: Rect,
+    board: &Board,
+    vcc_idx: usize,
+) {
     draw_module_chassis(painter, tf, rect);
     draw_handle(painter, tf, 0.0, 33.0, 6.0, 47.0);
     draw_handle(painter, tf, 199.0, 33.0, 206.0, 47.0);
@@ -348,15 +336,41 @@ fn draw_switches_board(painter: &Painter, tf: CanvasTransform, rect: Rect, board
     );
 
     for (idx, p) in board.ports.iter().enumerate() {
-        let border = if idx == 24 {
+        let border = if idx == vcc_idx {
             Some(Color32::from_rgb(200, 35, 35))
-        } else if idx == 25 {
+        } else if idx == vcc_idx + 1 {
             Some(Color32::BLACK)
         } else {
             None
         };
         draw_hole(painter, tf, p, border);
     }
+}
+
+/// Draw the user-editable label of channel `i` centered at `(x, y)` (skipped when blank).
+fn draw_channel_label(
+    painter: &Painter,
+    tf: CanvasTransform,
+    board: &Board,
+    i: usize,
+    (x, y): (f32, f32),
+    font_size: f32,
+    color: Color32,
+) {
+    let lbl = board.channel_labels[i].trim();
+    if !lbl.is_empty() {
+        painter.text(
+            tf.pt(x, y),
+            Align2::CENTER_CENTER,
+            lbl,
+            tf.font_mono(font_size),
+            color,
+        );
+    }
+}
+
+fn draw_switches_board(painter: &Painter, tf: CanvasTransform, rect: Rect, board: &Board) {
+    draw_rail_module(painter, tf, rect, board, 24);
 
     // 8 latching toggle switches with crisp 0/1 indicator embedded right inside the rocker knob
     for i in 0..8 {
@@ -384,49 +398,13 @@ fn draw_switches_board(painter: &Painter, tf: CanvasTransform, rect: Rect, board
             tf.font_mono(8.0),
             Color32::from_rgb(18, 20, 22),
         );
-        let lbl = board.channel_labels[i].trim();
-        if !lbl.is_empty() {
-            painter.text(
-                tf.pt(sx + 7.5, 75.0),
-                Align2::CENTER_CENTER,
-                lbl,
-                tf.font_mono(7.8),
-                Color32::from_rgb(15, 55, 95),
-            );
-        }
+        let label_col = Color32::from_rgb(15, 55, 95);
+        draw_channel_label(painter, tf, board, i, (sx + 7.5, 75.0), 7.8, label_col);
     }
 }
 
 fn draw_pushbuttons_board(painter: &Painter, tf: CanvasTransform, rect: Rect, board: &Board) {
-    draw_module_chassis(painter, tf, rect);
-    draw_handle(painter, tf, 0.0, 33.0, 6.0, 47.0);
-    draw_handle(painter, tf, 199.0, 33.0, 206.0, 47.0);
-
-    painter.text(
-        tf.pt(28.0, 11.0),
-        Align2::LEFT_CENTER,
-        "Vcc",
-        tf.font_mono(8.5),
-        Color32::from_rgb(190, 30, 30),
-    );
-    painter.text(
-        tf.pt(28.0, 69.0),
-        Align2::LEFT_CENTER,
-        "Gnd",
-        tf.font_mono(8.5),
-        Color32::BLACK,
-    );
-
-    for (idx, p) in board.ports.iter().enumerate() {
-        let border = if idx == 24 {
-            Some(Color32::from_rgb(200, 35, 35))
-        } else if idx == 25 {
-            Some(Color32::BLACK)
-        } else {
-            None
-        };
-        draw_hole(painter, tf, p, border);
-    }
+    draw_rail_module(painter, tf, rect, board, 24);
 
     for i in 0..8 {
         let sx = 48.0 + 19.0 * i as f32;
@@ -454,16 +432,8 @@ fn draw_pushbuttons_board(painter: &Painter, tf: CanvasTransform, rect: Rect, bo
             tf.s(5.5),
             tf.stroke(1.0, Color32::from_rgb(70, 20, 20)),
         );
-        let lbl = board.channel_labels[i].trim();
-        if !lbl.is_empty() {
-            painter.text(
-                tf.pt(sx + 7.5, 75.0),
-                Align2::CENTER_CENTER,
-                lbl,
-                tf.font_mono(7.8),
-                Color32::from_rgb(15, 55, 95),
-            );
-        }
+        let label_col = Color32::from_rgb(15, 55, 95);
+        draw_channel_label(painter, tf, board, i, (sx + 7.5, 75.0), 7.8, label_col);
     }
 }
 
@@ -507,49 +477,14 @@ fn draw_leds_board(painter: &Painter, tf: CanvasTransform, rect: Rect, board: &B
             tf.s(6.5),
             tf.stroke(1.0, Color32::from_rgb(55, 30, 30)),
         );
-        let lbl = board.channel_labels[i].trim();
-        if !lbl.is_empty() {
-            painter.text(
-                tf.pt(46.0 + 20.0 * i as f32, 10.5),
-                Align2::CENTER_CENTER,
-                lbl,
-                tf.font_mono(8.2),
-                Color32::from_rgb(130, 48, 5),
-            );
-        }
+        let label_pos = (46.0 + 20.0 * i as f32, 10.5);
+        let label_col = Color32::from_rgb(130, 48, 5);
+        draw_channel_label(painter, tf, board, i, label_pos, 8.2, label_col);
     }
 }
 
 fn draw_timer_board(painter: &Painter, tf: CanvasTransform, rect: Rect, board: &Board) {
-    draw_module_chassis(painter, tf, rect);
-    draw_handle(painter, tf, 0.0, 33.0, 6.0, 47.0);
-    draw_handle(painter, tf, 199.0, 33.0, 206.0, 47.0);
-
-    painter.text(
-        tf.pt(28.0, 11.0),
-        Align2::LEFT_CENTER,
-        "Vcc",
-        tf.font_mono(8.5),
-        Color32::from_rgb(190, 30, 30),
-    );
-    painter.text(
-        tf.pt(28.0, 69.0),
-        Align2::LEFT_CENTER,
-        "Gnd",
-        tf.font_mono(8.5),
-        Color32::BLACK,
-    );
-
-    for (idx, p) in board.ports.iter().enumerate() {
-        let border = if idx == 12 {
-            Some(Color32::from_rgb(200, 35, 35))
-        } else if idx == 13 {
-            Some(Color32::BLACK)
-        } else {
-            None
-        };
-        draw_hole(painter, tf, p, border);
-    }
+    draw_rail_module(painter, tf, rect, board, 12);
 
     let labels = ["10 Hz", "5 Hz", "2 Hz", "1 Hz"];
     let powered = board.is_powered();
@@ -820,35 +755,23 @@ fn draw_pla_board(
         );
     }
 
+    let draw_fuse = |fx: i32, j: usize, intact: bool| {
+        let center = tf.pt(fx as f32, PlaState::product_line_y(j) as f32);
+        if intact {
+            painter.circle_filled(center, tf.s(4.5), Color32::BLACK);
+        } else {
+            let stroke = tf.stroke(0.8, Color32::from_rgb(175, 175, 175));
+            painter.circle_stroke(center, tf.s(3.0), stroke);
+        }
+    };
     for (i, col_fuses) in pla.fuse_and.iter().enumerate() {
-        let fx = PlaState::and_line_x(i) as f32;
         for (j, &intact) in col_fuses.iter().enumerate() {
-            let fy = PlaState::product_line_y(j) as f32;
-            if intact {
-                painter.circle_filled(tf.pt(fx, fy), tf.s(4.5), Color32::BLACK);
-            } else {
-                painter.circle_stroke(
-                    tf.pt(fx, fy),
-                    tf.s(3.0),
-                    tf.stroke(0.8, Color32::from_rgb(175, 175, 175)),
-                );
-            }
+            draw_fuse(PlaState::and_line_x(i), j, intact);
         }
     }
-
     for (k, col_fuses) in pla.fuse_or.iter().enumerate() {
-        let fx = PlaState::or_line_x(k) as f32;
         for (j, &intact) in col_fuses.iter().enumerate() {
-            let fy = PlaState::product_line_y(j) as f32;
-            if intact {
-                painter.circle_filled(tf.pt(fx, fy), tf.s(4.5), Color32::BLACK);
-            } else {
-                painter.circle_stroke(
-                    tf.pt(fx, fy),
-                    tf.s(3.0),
-                    tf.stroke(0.8, Color32::from_rgb(175, 175, 175)),
-                );
-            }
+            draw_fuse(PlaState::or_line_x(k), j, intact);
         }
     }
 

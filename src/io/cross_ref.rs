@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::chips::pinouts::pinout_info;
 use crate::i18n::{self, Language};
-use crate::model::board::BoardKind;
+use crate::model::board::{Board, BoardKind};
 use crate::model::PortType;
 use crate::sim::Workspace;
 
@@ -57,10 +57,7 @@ pub struct CrossRefRow {
 
 #[derive(Debug, Clone)]
 pub struct CrossRefTable {
-    pub chip_index: usize,
     pub chip_ref: String,
-    pub part_name: String,
-    pub protoboard_id: i32,
     pub rows: Vec<CrossRefRow>,
 }
 
@@ -99,13 +96,8 @@ pub fn build_cross_reference(ws: &Workspace, lang: Language) -> CrossRefReport {
         .chips
         .iter()
         .enumerate()
-        .filter_map(|(idx, c)| {
-            if c.protoboard_id != -1 {
-                Some((idx, c.protoboard_id, c.mounted_col?))
-            } else {
-                None
-            }
-        })
+        .filter(|(_, c)| c.protoboard_id != -1)
+        .filter_map(|(idx, c)| Some((idx, c.protoboard_id, c.mounted_col?)))
         .collect();
     mounted.sort_by_key(|&(_, pid, col)| (pid, col));
 
@@ -119,18 +111,17 @@ pub fn build_cross_reference(ws: &Workspace, lang: Language) -> CrossRefReport {
     }
 
     // Track display labels per mounted chip (e.g. "74LS86" or "74LS00 (#1)" if duplicates exist)
-    let mut part_counts: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
+    let mut part_counts: HashMap<String, usize> = HashMap::new();
     for &(chip_idx, _, _) in &mounted {
         *part_counts
             .entry(ws.chips[chip_idx].spec().silkscreen())
             .or_insert(0) += 1;
     }
-    let mut part_seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut part_seen: HashMap<String, usize> = HashMap::new();
     let mut chip_labels: Vec<(usize, String, i32, usize)> = Vec::with_capacity(mounted.len());
     for &(chip_idx, proto_id, start_col) in &mounted {
         let part = ws.chips[chip_idx].spec().silkscreen();
-        let label = if part_counts.get(&part).copied().unwrap_or(0) > 1 {
+        let label = if part_counts[&part] > 1 {
             let n = part_seen.entry(part.clone()).or_insert(0);
             *n += 1;
             format!("{part} (#{n})")
@@ -170,9 +161,9 @@ pub fn build_cross_reference(ws: &Workspace, lang: Language) -> CrossRefReport {
                 start_col + (chip.num_pins - pin)
             };
             let port_idx = if is_lower {
-                crate::model::board::Board::protoboard_lower_port(col, 0)
+                Board::protoboard_lower_port(col, 0)
             } else {
-                crate::model::board::Board::protoboard_upper_port(col, 4)
+                Board::protoboard_upper_port(col, 4)
             };
 
             let raw_name = pin_names
@@ -226,10 +217,7 @@ pub fn build_cross_reference(ws: &Workspace, lang: Language) -> CrossRefReport {
         }
 
         ci_proto.push(CrossRefTable {
-            chip_index: *chip_idx,
             chip_ref: chip_ref.clone(),
-            part_name: spec.silkscreen(),
-            protoboard_id: *proto_id,
             rows,
         });
     }
@@ -297,42 +285,22 @@ fn describe_protoboard_connections(
                     return (lbl.to_string(), CellTone::Gnd);
                 }
             }
-            BoardKind::Interruptores => {
+            BoardKind::Interruptores | BoardKind::Pulsadores | BoardKind::Leds => {
+                // Switch/button channels expose 3 tied holes each; LED channels a single hole.
+                let (device, tone, holes_per_channel) = match board.kind {
+                    BoardKind::Interruptores => (s.xref_switch, CellTone::Switch, 3),
+                    BoardKind::Pulsadores => (s.xref_button, CellTone::Button, 3),
+                    _ => ("LED", CellTone::Led, 1),
+                };
                 for ch in 0..8 {
-                    if board.ports[ch * 3].net_id == net_id {
+                    if board.ports[ch * holes_per_channel].net_id == net_id {
                         let name = board.channel_labels[ch].trim();
                         let display = if name.is_empty() {
-                            format!("{} ({})", s.xref_switch, 7 - ch)
+                            format!("{device} ({})", 7 - ch)
                         } else {
-                            format!("{} ({name})", s.xref_switch)
+                            format!("{device} ({name})")
                         };
-                        entries.push((display, CellTone::Switch));
-                    }
-                }
-            }
-            BoardKind::Pulsadores => {
-                for ch in 0..8 {
-                    if board.ports[ch * 3].net_id == net_id {
-                        let name = board.channel_labels[ch].trim();
-                        let display = if name.is_empty() {
-                            format!("{} ({})", s.xref_button, 7 - ch)
-                        } else {
-                            format!("{} ({name})", s.xref_button)
-                        };
-                        entries.push((display, CellTone::Button));
-                    }
-                }
-            }
-            BoardKind::Leds => {
-                for ch in 0..8 {
-                    if board.ports[ch].net_id == net_id {
-                        let name = board.channel_labels[ch].trim();
-                        let display = if name.is_empty() {
-                            format!("LED ({})", 7 - ch)
-                        } else {
-                            format!("LED ({name})")
-                        };
-                        entries.push((display, CellTone::Led));
+                        entries.push((display, tone));
                     }
                 }
             }
@@ -529,95 +497,17 @@ pub fn export_excel_xls(report: &CrossRefReport, lang: Language) -> String {
     let s = i18n::tr(lang);
     let mut out = String::new();
     out.push_str(
-        r##"<?xml version="1.0" encoding="UTF-8"?>
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <?mso-application progid="Excel.Sheet"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
  xmlns:o="urn:schemas-microsoft-com:office:office"
  xmlns:x="urn:schemas-microsoft-com:office:excel"
  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
- <Styles>
-  <Style ss:ID="Header">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="2"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="2"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="2"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2"/>
-   </Borders>
-   <Font ss:FontName="Liberation Serif" ss:Size="11" ss:Bold="1"/>
-  </Style>
-  <Style ss:ID="SubHeader">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="2"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/>
-   </Borders>
-   <Font ss:FontName="Liberation Serif" ss:Size="10"/>
-  </Style>
-  <Style ss:ID="CellNormal">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/>
-   </Borders>
-   <Font ss:FontName="Liberation Serif" ss:Size="10"/>
-  </Style>
-  <Style ss:ID="CellVcc">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/>
-   </Borders>
-   <Font ss:FontName="Liberation Serif" ss:Size="10" ss:Bold="1" ss:Color="#C00000"/>
-  </Style>
-  <Style ss:ID="CellGnd">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/>
-   </Borders>
-   <Font ss:FontName="Liberation Serif" ss:Size="10" ss:Bold="1" ss:Color="#000000"/>
-  </Style>
-  <Style ss:ID="CellSwitch">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/>
-   </Borders>
-   <Font ss:FontName="Liberation Serif" ss:Size="10" ss:Color="#006688"/>
-  </Style>
-  <Style ss:ID="CellLed">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/>
-   </Borders>
-   <Font ss:FontName="Liberation Serif" ss:Size="10" ss:Color="#C05500"/>
-  </Style>
-  <Style ss:ID="CellCiLink">
-   <Alignment ss:Horizontal="Center" ss:Vertical="Center"/>
-   <Borders>
-    <Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1"/>
-    <Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1"/>
-   </Borders>
-   <Font ss:FontName="Liberation Serif" ss:Size="10" ss:Color="#4B2889"/>
-  </Style>
- </Styles>
- <Worksheet ss:Name="CI x Protoboard">
+"#,
+    );
+    push_xls_styles(&mut out);
+    out.push_str(
+        r#" <Worksheet ss:Name="CI x Protoboard">
   <Table>
    <Column ss:Width="55"/>
    <Column ss:Width="80"/>
@@ -625,7 +515,7 @@ pub fn export_excel_xls(report: &CrossRefReport, lang: Language) -> String {
    <Column ss:Width="26"/>
    <Column ss:Width="90"/>
    <Column ss:Width="160"/>
-"##,
+"#,
     );
 
     let style_for = |tone: CellTone| match tone {
@@ -755,6 +645,60 @@ pub fn export_excel_xls(report: &CrossRefReport, lang: Language) -> String {
 
     out.push_str("</Workbook>\n");
     out
+}
+
+/// SpreadsheetML cell styles: `(style ID, [bottom, left, right, top] border weights, font attributes)`.
+/// Every style is centered, fully bordered, and set in Liberation Serif.
+const XLS_STYLES: [(&str, [u8; 4], &str); 8] = [
+    ("Header", [2, 2, 2, 2], r#"ss:Size="11" ss:Bold="1""#),
+    ("SubHeader", [2, 1, 1, 1], r#"ss:Size="10""#),
+    ("CellNormal", [1, 1, 1, 1], r#"ss:Size="10""#),
+    (
+        "CellVcc",
+        [1, 1, 1, 1],
+        r##"ss:Size="10" ss:Bold="1" ss:Color="#C00000""##,
+    ),
+    (
+        "CellGnd",
+        [1, 1, 1, 1],
+        r##"ss:Size="10" ss:Bold="1" ss:Color="#000000""##,
+    ),
+    (
+        "CellSwitch",
+        [1, 1, 1, 1],
+        r##"ss:Size="10" ss:Color="#006688""##,
+    ),
+    (
+        "CellLed",
+        [1, 1, 1, 1],
+        r##"ss:Size="10" ss:Color="#C05500""##,
+    ),
+    (
+        "CellCiLink",
+        [1, 1, 1, 1],
+        r##"ss:Size="10" ss:Color="#4B2889""##,
+    ),
+];
+
+fn push_xls_styles(out: &mut String) {
+    out.push_str(" <Styles>\n");
+    for (id, weights, font) in XLS_STYLES {
+        let _ = writeln!(out, "  <Style ss:ID=\"{id}\">");
+        out.push_str(
+            "   <Alignment ss:Horizontal=\"Center\" ss:Vertical=\"Center\"/>\n   <Borders>\n",
+        );
+        for (position, weight) in ["Bottom", "Left", "Right", "Top"].iter().zip(weights) {
+            let _ = writeln!(
+                out,
+                "    <Border ss:Position=\"{position}\" ss:LineStyle=\"Continuous\" ss:Weight=\"{weight}\"/>"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "   </Borders>\n   <Font ss:FontName=\"Liberation Serif\" {font}/>\n  </Style>"
+        );
+    }
+    out.push_str(" </Styles>\n");
 }
 
 fn xml_esc(s: &str) -> String {

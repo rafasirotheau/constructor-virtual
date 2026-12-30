@@ -13,7 +13,7 @@ pub enum PendingAction {
     Salir,
 }
 
-/// Modal dialog state matching `CLONE_SPEC.md` §2.1, §2.3, §9.
+/// Modal dialog state matching `docs/SPEC.md` §2.1, §2.3, §9.
 #[derive(Debug, Clone)]
 pub enum ActiveDialog {
     /// Startup / `Ayuda -> Contacto..` (`DIALOGOAYUDA`)
@@ -69,18 +69,14 @@ pub enum DialogOutcome {
 
 /// Default 16-entry grayscale custom palette from `.data` `0x469000`.
 pub fn default_custom_colors() -> [ColorRef; 16] {
-    let vals: [u32; 16] = [
+    [
         0x010101, 0x101010, 0x202020, 0x303030, 0x404040, 0x505050, 0x606060, 0x707070, 0x808080,
         0x909090, 0xA0A0A0, 0xB0B0B0, 0xC0C0C0, 0xD0D0D0, 0xE0E0E0, 0xF0F0F0,
-    ];
-    let mut out = [ColorRef(0); 16];
-    for (i, &v) in vals.iter().enumerate() {
-        out[i] = ColorRef(v);
-    }
-    out
+    ]
+    .map(ColorRef)
 }
 
-/// Standard 48 basic colors for the color picker dialog.
+/// The 24 basic colors offered by the color picker dialog.
 const BASIC_PALETTE: [(u8, u8, u8); 24] = [
     (0, 0, 0),
     (128, 0, 0),

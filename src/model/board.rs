@@ -1,6 +1,6 @@
 use crate::model::{IntRect, LogicState, Port, PortType};
 
-/// Board type IDs matching `CLONE_SPEC.md` §5.2 & §7.1.
+/// Board type IDs matching `docs/SPEC.md` §5.2 & §7.1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoardKind {
     Protoboard = 0,
@@ -161,29 +161,24 @@ impl PlaState {
             }
         }
 
-        // 2. Check AND plane fuses: dx² + dy² <= 24 (0x18)
+        // 2. Check AND plane fuses, then 3. OR plane fuses: dx² + dy² <= 24 (0x18)
+        let on_fuse = |fx: i32, j: usize| {
+            let dx = lx - fx;
+            let dy = ly - Self::product_line_y(j);
+            dx * dx + dy * dy <= 24
+        };
         for i in 0..8 {
-            let fx = Self::and_line_x(i);
             for j in 0..8 {
-                let fy = Self::product_line_y(j);
-                let dx = lx - fx;
-                let dy = ly - fy;
-                if dx * dx + dy * dy <= 24 {
+                if on_fuse(Self::and_line_x(i), j) {
                     self.fuse_and[i][j] = !self.fuse_and[i][j];
                     self.recompute();
                     return true;
                 }
             }
         }
-
-        // 3. Check OR plane fuses: dx² + dy² <= 24 (0x18)
         for k in 0..4 {
-            let fx = Self::or_line_x(k);
             for j in 0..8 {
-                let fy = Self::product_line_y(j);
-                let dx = lx - fx;
-                let dy = ly - fy;
-                if dx * dx + dy * dy <= 24 {
+                if on_fuse(Self::or_line_x(k), j) {
                     self.fuse_or[k][j] = !self.fuse_or[k][j];
                     self.recompute();
                     return true;
@@ -300,6 +295,17 @@ impl Board {
     }
 
     fn build_ports(kind: BoardKind, nodo_base: i32) -> Vec<Port> {
+        // 9x9 hole whose hitbox is centered on its snap center `(cx, cy)`.
+        let centered = |cx: i32, cy: i32, net: i32, ty: PortType| {
+            let hitbox = IntRect::new(cx - 4, cy - 4, cx + 4, cy + 4);
+            Port::new(hitbox, cx, cy, net, ty, nodo_base)
+        };
+        // Hole whose hitbox spans `size` px from its top-left `(hx, hy)`, snapping at `(hx+4, hy+4)`.
+        let cornered = |hx: i32, hy: i32, size: i32, net: i32, ty: PortType| {
+            let hitbox = IntRect::new(hx, hy, hx + size, hy + size);
+            Port::new(hitbox, hx + 4, hy + 4, net, ty, nodo_base)
+        };
+
         let mut ports = Vec::new();
         match kind {
             BoardKind::Protoboard => {
@@ -312,119 +318,37 @@ impl Board {
                 //   i in 0..60 -> cx = 53 + 13*i, cy = 14 (net 128), cy = 27 (net 129)
                 // Lower 2 rails (60 holes each, nets 130..131):
                 //   i in 0..60 -> cx = 53 + 13*i, cy = 248 (net 130), cy = 261 (net 131)
-                for c in 0..64 {
-                    for r in 0..5 {
-                        let cx = 27 + 13 * c;
-                        let cy = 66 + 13 * r;
-                        ports.push(Port::new(
-                            IntRect::new(cx - 4, cy - 4, cx + 4, cy + 4),
-                            cx,
-                            cy,
-                            c,
-                            PortType::Floating,
-                            nodo_base,
-                        ));
+                for (first_net, top_cy) in [(0, 66), (64, 157)] {
+                    for c in 0..64 {
+                        for r in 0..5 {
+                            ports.push(centered(
+                                27 + 13 * c,
+                                top_cy + 13 * r,
+                                first_net + c,
+                                PortType::Floating,
+                            ));
+                        }
                     }
                 }
-                for c in 0..64 {
-                    for r in 0..5 {
-                        let cx = 27 + 13 * c;
-                        let cy = 157 + 13 * r;
-                        ports.push(Port::new(
-                            IntRect::new(cx - 4, cy - 4, cx + 4, cy + 4),
-                            cx,
-                            cy,
-                            64 + c,
-                            PortType::Floating,
-                            nodo_base,
-                        ));
-                    }
-                }
-                for (rail_idx, &cy) in [14, 27, 248, 261].iter().enumerate() {
-                    let net = 128 + rail_idx as i32;
+                for (net, cy) in (128..).zip([14, 27, 248, 261]) {
                     for i in 0..60 {
-                        let cx = 53 + 13 * i;
-                        ports.push(Port::new(
-                            IntRect::new(cx - 4, cy - 4, cx + 4, cy + 4),
-                            cx,
-                            cy,
-                            net,
-                            PortType::Floating,
-                            nodo_base,
-                        ));
+                        ports.push(centered(53 + 13 * i, cy, net, PortType::Floating));
                     }
                 }
             }
-            BoardKind::Interruptores => {
-                // 8 switches x 3 tied 'S' holes (ports 0..23, nets 0..7)
-                // x = 52 + 19*i, y = 7 + 13*r, r=0..2, 9x9 hitbox
+            BoardKind::Interruptores | BoardKind::Pulsadores => {
+                // 8 channels x 3 tied 'S' holes (ports 0..23, nets 0..7): x = 52 + 19*i, y = 7 + 13*r.
+                // Switch holes have a 9x9 hitbox, pushbutton holes a 10x10 one.
+                let size = if kind == BoardKind::Pulsadores { 9 } else { 8 };
                 for i in 0..8 {
                     for r in 0..3 {
-                        let hx = 52 + 19 * i;
-                        let hy = 7 + 13 * r;
-                        ports.push(Port::new(
-                            IntRect::new(hx, hy, hx + 8, hy + 8),
-                            hx + 4,
-                            hy + 4,
-                            i,
-                            PortType::Output,
-                            nodo_base,
-                        ));
+                        ports.push(cornered(52 + 19 * i, 7 + 13 * r, size, i, PortType::Output));
                     }
                 }
                 // Port 24: Vcc at x in (10, 19], y in (6, 15], center (15, 11), net 8
-                ports.push(Port::new(
-                    IntRect::new(11, 7, 19, 15),
-                    15,
-                    11,
-                    8,
-                    PortType::Floating,
-                    nodo_base,
-                ));
+                ports.push(centered(15, 11, 8, PortType::Floating));
                 // Port 25: GND at x in (10, 19], y in (64, 73], center (15, 69), net 9
-                ports.push(Port::new(
-                    IntRect::new(11, 65, 19, 73),
-                    15,
-                    69,
-                    9,
-                    PortType::Floating,
-                    nodo_base,
-                ));
-            }
-            BoardKind::Pulsadores => {
-                // Same layout, 10x10 hitbox for output holes
-                for i in 0..8 {
-                    for r in 0..3 {
-                        let hx = 52 + 19 * i;
-                        let hy = 7 + 13 * r;
-                        ports.push(Port::new(
-                            IntRect::new(hx, hy, hx + 9, hy + 9),
-                            hx + 4,
-                            hy + 4,
-                            i,
-                            PortType::Output,
-                            nodo_base,
-                        ));
-                    }
-                }
-                // Port 24: Vcc
-                ports.push(Port::new(
-                    IntRect::new(11, 7, 19, 15),
-                    15,
-                    11,
-                    8,
-                    PortType::Floating,
-                    nodo_base,
-                ));
-                // Port 25: GND
-                ports.push(Port::new(
-                    IntRect::new(11, 65, 19, 73),
-                    15,
-                    69,
-                    9,
-                    PortType::Floating,
-                    nodo_base,
-                ));
+                ports.push(centered(15, 69, 9, PortType::Floating));
             }
             BoardKind::Leds => {
                 // 8 LEDs: x in [42+20i, 51+20i], y in [40, 48], center (46+20i, 44), type 'E'
@@ -439,41 +363,16 @@ impl Board {
                     ));
                 }
                 // Port 8: Common GND, type 'F', x in (6, 15], y in (32, 41], center (11, 37)
-                ports.push(Port::new(
-                    IntRect::new(7, 33, 15, 41),
-                    11,
-                    37,
-                    8,
-                    PortType::Floating,
-                    nodo_base,
-                ));
+                ports.push(centered(11, 37, 8, PortType::Floating));
             }
             BoardKind::FuenteDC => {
                 // Ports 0..3: Vcc ('V', net 0), x=57, y=10+13r
                 for r in 0..4 {
-                    let hx = 57;
-                    let hy = 10 + 13 * r;
-                    ports.push(Port::new(
-                        IntRect::new(hx, hy, hx + 8, hy + 8),
-                        hx + 4,
-                        hy + 4,
-                        0,
-                        PortType::Vcc,
-                        nodo_base,
-                    ));
+                    ports.push(cornered(57, 10 + 13 * r, 8, 0, PortType::Vcc));
                 }
                 // Ports 4..7: GND ('G', net 1), x=57, y=70+13r
                 for r in 0..4 {
-                    let hx = 57;
-                    let hy = 70 + 13 * r;
-                    ports.push(Port::new(
-                        IntRect::new(hx, hy, hx + 8, hy + 8),
-                        hx + 4,
-                        hy + 4,
-                        1,
-                        PortType::Gnd,
-                        nodo_base,
-                    ));
+                    ports.push(cornered(57, 70 + 13 * r, 8, 1, PortType::Gnd));
                 }
             }
             BoardKind::Temporizadores => {
@@ -481,36 +380,13 @@ impl Board {
                 // x = 55 + 38c, y = 7 + 13r, 9x9 hitbox
                 for c in 0..4 {
                     for r in 0..3 {
-                        let hx = 55 + 38 * c;
-                        let hy = 7 + 13 * r;
-                        ports.push(Port::new(
-                            IntRect::new(hx, hy, hx + 8, hy + 8),
-                            hx + 4,
-                            hy + 4,
-                            c,
-                            PortType::Output,
-                            nodo_base,
-                        ));
+                        ports.push(cornered(55 + 38 * c, 7 + 13 * r, 8, c, PortType::Output));
                     }
                 }
                 // Port 12: Vcc (15, 11), net 4
-                ports.push(Port::new(
-                    IntRect::new(11, 7, 19, 15),
-                    15,
-                    11,
-                    4,
-                    PortType::Floating,
-                    nodo_base,
-                ));
+                ports.push(centered(15, 11, 4, PortType::Floating));
                 // Port 13: GND (15, 69), net 5
-                ports.push(Port::new(
-                    IntRect::new(11, 65, 19, 73),
-                    15,
-                    69,
-                    5,
-                    PortType::Floating,
-                    nodo_base,
-                ));
+                ports.push(centered(15, 69, 5, PortType::Floating));
             }
             BoardKind::SieteSegmentos => {
                 // 32 segment ports i=0..31 (a,b,c,d,e,f,g,p x 4), pitch 13px
@@ -526,14 +402,7 @@ impl Board {
                     ));
                 }
                 // Port 32: Common VCC ('F'), x in (11, 20], y in (22, 31], center (16, 27), net 32
-                ports.push(Port::new(
-                    IntRect::new(12, 23, 20, 31),
-                    16,
-                    27,
-                    32,
-                    PortType::Floating,
-                    nodo_base,
-                ));
+                ports.push(centered(16, 27, 32, PortType::Floating));
             }
             BoardKind::Pla => {
                 // 0 ports, 0 nets
@@ -630,12 +499,7 @@ impl Board {
         }
         let lx = cx - self.x;
         let ly = cy - self.y;
-        for (idx, p) in self.ports.iter().enumerate() {
-            if p.hitbox.contains(lx, ly) {
-                return Some(idx);
-            }
-        }
-        None
+        self.ports.iter().position(|p| p.hitbox.contains(lx, ly))
     }
 
     /// Canvas center of port `idx`.
@@ -691,23 +555,11 @@ impl Board {
 
     /// Returns whether this peripheral board has valid Vcc (`'1','V'`) and GND (`'0','G'`).
     pub fn is_powered(&self) -> bool {
+        let rails_live =
+            |vcc: usize, gnd: usize| self.ports[vcc].is_live_vcc() && self.ports[gnd].is_live_gnd();
         match self.kind {
-            BoardKind::Interruptores | BoardKind::Pulsadores => {
-                let vcc = &self.ports[24];
-                let gnd = &self.ports[25];
-                vcc.state == LogicState::High
-                    && vcc.net_type == PortType::Vcc
-                    && gnd.state == LogicState::Low
-                    && gnd.net_type == PortType::Gnd
-            }
-            BoardKind::Temporizadores => {
-                let vcc = &self.ports[12];
-                let gnd = &self.ports[13];
-                vcc.state == LogicState::High
-                    && vcc.net_type == PortType::Vcc
-                    && gnd.state == LogicState::Low
-                    && gnd.net_type == PortType::Gnd
-            }
+            BoardKind::Interruptores | BoardKind::Pulsadores => rails_live(24, 25),
+            BoardKind::Temporizadores => rails_live(12, 13),
             BoardKind::FuenteDC => self.power_on,
             _ => false,
         }
@@ -718,10 +570,7 @@ impl Board {
         if self.kind != BoardKind::Leds || i >= 8 {
             return false;
         }
-        let gnd = &self.ports[8];
-        gnd.state == LogicState::Low
-            && gnd.net_type == PortType::Gnd
-            && self.ports[i].state == LogicState::High
+        self.ports[8].is_live_gnd() && self.ports[i].state == LogicState::High
     }
 
     /// 7-segment `seg_port_idx` (0..32) lit check (`TableroDeSieteSegmentos`):
@@ -730,10 +579,7 @@ impl Board {
         if self.kind != BoardKind::SieteSegmentos || seg_port_idx >= 32 {
             return false;
         }
-        let vcc = &self.ports[32];
-        vcc.state == LogicState::High
-            && vcc.net_type == PortType::Vcc
-            && self.ports[seg_port_idx].state == LogicState::Low
+        self.ports[32].is_live_vcc() && self.ports[seg_port_idx].state == LogicState::Low
     }
 
     /// Advance timer board on 47ms tick (`TableroDeTemporizadores::Conmuta`).

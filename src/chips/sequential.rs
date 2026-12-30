@@ -496,7 +496,6 @@ fn eval_jk_ff(
     (state[q_idx], !state[q_idx])
 }
 
-#[allow(clippy::too_many_arguments)]
 fn eval_d_ff(
     clk: bool,
     d: bool,

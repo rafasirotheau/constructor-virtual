@@ -62,7 +62,7 @@ fn test_all_88_chips_catalog_integrity() {
 fn wire_ports(ws: &mut Workspace, a: PortRef, b: PortRef) -> bool {
     let start = ws.board_by_id(a.board_id).unwrap().port_center(a.port_idx);
     let cable = Cable::start_new(start, a.board_id, a.port_idx, ColorRef::DEFAULT_BLUE);
-    ws.connect_wire(cable, b)
+    ws.connect_wire_checked(cable, b).is_ok()
 }
 
 #[test]
@@ -141,10 +141,10 @@ fn test_7400_nand_full_circuit_simulation_and_file_roundtrip() {
 
     // Mount 74LS00 at column 10 on protoboard
     let chip_idx = ws.add_chip(7000).unwrap();
-    let snapped = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 14, 10);
+    let snapped = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 10);
     ws.chips[chip_idx].x = snapped.0;
     ws.chips[chip_idx].y = snapped.1;
-    assert!(ws.try_mount_chip_at_current_pos(chip_idx));
+    assert!(ws.try_mount_chip_checked(chip_idx).is_ok());
     assert_eq!(ws.chips[chip_idx].protoboard_id, proto_id);
     assert_eq!(ws.chips[chip_idx].mounted_col, Some(10));
 
@@ -579,10 +579,10 @@ fn test_detailed_rejection_reasons_and_strip_pin_inspection() {
 
     // Mount 74LS00 at col 10 and verify strip pin inspection on row A (top) and row J (bottom)
     let cidx = ws.add_chip(7000).unwrap();
-    let snapped = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 14, 10);
+    let snapped = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 10);
     ws.chips[cidx].x = snapped.0;
     ws.chips[cidx].y = snapped.1;
-    assert!(ws.try_mount_chip_at_current_pos(cidx));
+    assert!(ws.try_mount_chip_checked(cidx).is_ok());
 
     // Upper col 10 row A (row 0) shares strip with 74LS00 Pin 14 (Vcc)
     let top_insp = ws
@@ -658,16 +658,16 @@ fn test_channel_renaming_and_cross_reference_exports() {
 
     // Mount two ICs: 74LS86 (col 10) and 74LS08 (col 25) to verify separated CI × Protoboard & CI × CI tables
     let c86 = ws.add_chip(7086).unwrap();
-    let p86 = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 14, 10);
+    let p86 = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 10);
     ws.chips[c86].x = p86.0;
     ws.chips[c86].y = p86.1;
-    assert!(ws.try_mount_chip_at_current_pos(c86));
+    assert!(ws.try_mount_chip_checked(c86).is_ok());
 
     let c08 = ws.add_chip(7008).unwrap();
-    let p08 = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 14, 25);
+    let p08 = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 25);
     ws.chips[c08].x = p08.0;
     ws.chips[c08].y = p08.1;
-    assert!(ws.try_mount_chip_at_current_pos(c08));
+    assert!(ws.try_mount_chip_checked(c08).is_ok());
 
     // Power rail: DC Vcc -> top rail (port 640), DC GND -> bottom rail (port 760)
     assert!(wire_ports(
@@ -801,7 +801,7 @@ fn test_channel_renaming_and_cross_reference_exports() {
 
     // CI × Protoboard table must NOT be polluted by inter-IC pins or power-rail ties!
     let t86 = &report.ci_proto[0];
-    assert_eq!(t86.part_name, "74LS86");
+    assert_eq!(t86.chip_ref, "74LS86");
     assert_eq!(t86.rows[0].proto_name, "SWITCH (E0)");
     assert_eq!(t86.rows[2].proto_name, "LED (0)");
     assert_eq!(t86.rows[3].proto_name, "VCC"); // unused input tied to Vcc -> clean "VCC", no pin list!
@@ -883,7 +883,7 @@ fn test_dynamic_quick_wire_color_palette_cap_and_pinned_red_black() {
         .unwrap()
         .port_center(a.port_idx);
     let cable = Cable::start_new(start, proto_id, a.port_idx, teal);
-    assert!(app.workspace.connect_wire(cable, b));
+    assert!(app.workspace.connect_wire_checked(cable, b).is_ok());
     app.record_used_wire_color(teal);
     app.sync_recent_wire_colors();
     assert_eq!(app.recent_wire_colors, vec![teal]);
@@ -899,10 +899,10 @@ fn test_feedback_oscillation_hits_1000_iteration_limit() {
     let mut ws = Workspace::default();
     let proto_id = ws.add_board(BoardKind::Protoboard);
     let chip_idx = ws.add_chip(7004).unwrap(); // 74LS04 Hex NOT
-    let snapped = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 14, 5);
+    let snapped = Workspace::snapped_chip_pos(ws.board_by_id(proto_id).unwrap(), 5);
     ws.chips[chip_idx].x = snapped.0;
     ws.chips[chip_idx].y = snapped.1;
-    assert!(ws.try_mount_chip_at_current_pos(chip_idx));
+    assert!(ws.try_mount_chip_checked(chip_idx).is_ok());
 
     // Power 7404: pin 14 (upper col 5), pin 7 (lower col 11)
     assert!(wire_ports(

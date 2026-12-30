@@ -7,7 +7,7 @@ use eframe::egui;
 
 fn main() -> eframe::Result<()> {
     // Optional opt-in debug logging: `--debug`, `--log-file <path>`, or `CONSTRUCTOR_DEBUG=1`.
-    // Note: Positional file args remain ignored per CLONE_SPEC.md §4.1.
+    // Note: Positional file args remain ignored per docs/SPEC.md §4.1.
     let mut debug_enabled = std::env::var("CONSTRUCTOR_DEBUG")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);

@@ -165,7 +165,6 @@ pub struct Strings {
     pub err_power_before_new: &'static str,
     pub err_power_before_open: &'static str,
     pub err_power_before_exit: &'static str,
-    pub err_remove_wires_first: &'static str,
     pub err_oscillation: &'static str,
 
     // File dialogs & errors
@@ -379,7 +378,6 @@ pub const STRINGS_PT_BR: Strings = Strings {
     err_power_before_new: "Desligue o módulo antes de criar um novo circuito.",
     err_power_before_open: "Desligue o módulo antes de abrir um circuito.",
     err_power_before_exit: "Desligue o módulo antes de sair do programa.",
-    err_remove_wires_first: "Primeiro remova os fios e componentes.",
     err_oscillation: "O circuito possui realimentações e o limite de\niterações para encontrar uma solução foi atingido.\nA simulação continuará com o último estado obtido.",
 
     filter_circuits: "Arquivos de circuitos (*.txt)",
@@ -587,7 +585,6 @@ pub const STRINGS_EN: Strings = Strings {
     err_power_before_new: "Turn power OFF before creating a new circuit.",
     err_power_before_open: "Turn power OFF before opening a circuit.",
     err_power_before_exit: "Turn power OFF before exiting the program.",
-    err_remove_wires_first: "Remove all wires and components from this board first.",
     err_oscillation: "The circuit contains feedback loops and reached the\niteration limit without converging.\nSimulation will continue using the last computed state.",
 
     filter_circuits: "Circuit files (*.txt)",
@@ -795,7 +792,6 @@ pub const STRINGS_ES: Strings = Strings {
     err_power_before_new: "Apague el módulo antes de crear un nuevo circuito.",
     err_power_before_open: "Apague el módulo antes de recuperar un circuito.",
     err_power_before_exit: "Apague el módulo antes de salir del programa.",
-    err_remove_wires_first: "Primero debe retirar los cables y componentes.",
     err_oscillation: "El circuito posee realimentaciones y el límite de\niteraciones para hallar una solución fue alcanzado.\nLa simulación continuará con el último estado obtenido.",
 
     filter_circuits: "Archivos de circuitos (*.txt)",

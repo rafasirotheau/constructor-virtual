@@ -47,10 +47,6 @@ pub fn init(log_path: Option<&Path>, to_stderr: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn is_enabled() -> bool {
-    LOGGER.get().is_some()
-}
-
 pub fn log_line(tag: &str, msg: &str) {
     let Some(logger) = LOGGER.get() else {
         return;

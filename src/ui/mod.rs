@@ -25,6 +25,9 @@ const MAX_UNDO_HISTORY: usize = 64;
 const MAX_RECENT_WIRE_COLORS: usize = 6;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 2.0;
+/// Wire colors always pinned in the quick-select strip (never tracked as "recent").
+const PINNED_WIRE_COLORS: [ColorRef; 2] =
+    [ColorRef::from_rgb(255, 0, 0), ColorRef::from_rgb(0, 0, 0)];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TitleMode {
@@ -148,12 +151,7 @@ impl ConstructorApp {
     /// Record a wire color actually used on the simulator into the quick-select strip
     /// (Red and Black are always pinned; up to 6 additional colors are kept, max 8 total).
     pub fn record_used_wire_color(&mut self, color: ColorRef) {
-        let red = ColorRef::from_rgb(255, 0, 0);
-        let black = ColorRef::from_rgb(0, 0, 0);
-        if color == red || color == black {
-            return;
-        }
-        if self.recent_wire_colors.contains(&color) {
+        if PINNED_WIRE_COLORS.contains(&color) || self.recent_wire_colors.contains(&color) {
             return;
         }
         if self.recent_wire_colors.len() >= MAX_RECENT_WIRE_COLORS {
@@ -166,15 +164,14 @@ impl ConstructorApp {
     /// and backfill (up to 6) from existing wires (e.g. after Undo/Redo).
     /// Red and Black remain pinned separately and are never removed.
     pub fn sync_recent_wire_colors(&mut self) {
-        let red = ColorRef::from_rgb(255, 0, 0);
-        let black = ColorRef::from_rgb(0, 0, 0);
         self.recent_wire_colors
             .retain(|c| self.workspace.wires.iter().any(|w| w.color == *c));
         for w in &self.workspace.wires {
             if self.recent_wire_colors.len() >= MAX_RECENT_WIRE_COLORS {
                 break;
             }
-            if w.color != red && w.color != black && !self.recent_wire_colors.contains(&w.color) {
+            if !PINNED_WIRE_COLORS.contains(&w.color) && !self.recent_wire_colors.contains(&w.color)
+            {
                 self.recent_wire_colors.push(w.color);
             }
         }
@@ -188,58 +185,40 @@ impl ConstructorApp {
         self.redo_stack.clear();
     }
 
-    fn perform_undo(&mut self) {
+    /// Step one snapshot back (`undo`) or forward through the edit history.
+    fn step_history(&mut self, undo: bool) {
         if self.workspace.power_on {
             let s = i18n::tr(self.language);
             self.set_status_hint(s.status_power_lock_undo, true);
             return;
         }
-        if let Some(prev) = self.undo_stack.pop() {
+        let (from, to) = if undo {
+            (&mut self.undo_stack, &mut self.redo_stack)
+        } else {
+            (&mut self.redo_stack, &mut self.undo_stack)
+        };
+        if let Some(restored) = from.pop() {
             let keep_color = self.workspace.active_wire_color;
-            let current = std::mem::replace(&mut self.workspace, prev);
+            to.push(std::mem::replace(&mut self.workspace, restored));
             self.workspace.active_wire_color = keep_color;
             self.workspace.rebuild_netlist();
             self.workspace.run_simulation();
             self.sync_recent_wire_colors();
-            self.redo_stack.push(current);
             self.is_modified = true;
         }
     }
 
-    fn perform_redo(&mut self) {
-        if self.workspace.power_on {
-            let s = i18n::tr(self.language);
-            self.set_status_hint(s.status_power_lock_undo, true);
-            return;
-        }
-        if let Some(next) = self.redo_stack.pop() {
-            let keep_color = self.workspace.active_wire_color;
-            let current = std::mem::replace(&mut self.workspace, next);
-            self.workspace.active_wire_color = keep_color;
-            self.workspace.rebuild_netlist();
-            self.workspace.run_simulation();
-            self.sync_recent_wire_colors();
-            self.undo_stack.push(current);
-            self.is_modified = true;
-        }
-    }
-
-    fn show_error(&mut self, title: &str, body: &str) {
+    fn show_message(&mut self, kind: MsgKind, title: &str, body: &str) {
         self.active_dialog = Some(ActiveDialog::Message {
             title: title.to_string(),
             body: body.to_string(),
-            kind: MsgKind::Error,
+            kind,
             follow_up: None,
         });
     }
 
     fn show_warning(&mut self, title: &str, body: &str) {
-        self.active_dialog = Some(ActiveDialog::Message {
-            title: title.to_string(),
-            body: body.to_string(),
-            kind: MsgKind::Warning,
-            follow_up: None,
-        });
+        self.show_message(MsgKind::Warning, title, body);
     }
 
     fn show_warning_with_followup(&mut self, t1: &str, b1: &str, t2: &str, b2: &str) {
@@ -253,12 +232,7 @@ impl ConstructorApp {
 
     fn show_oscillation_alert(&mut self) {
         let s = i18n::tr(self.language);
-        self.active_dialog = Some(ActiveDialog::Message {
-            title: s.title_info.to_string(),
-            body: s.err_oscillation.to_string(),
-            kind: MsgKind::Info,
-            follow_up: None,
-        });
+        self.show_message(MsgKind::Info, s.title_info, s.err_oscillation);
     }
 
     fn handle_command(&mut self, ctx: &egui::Context, cmd: MenuCommand) {
@@ -287,8 +261,8 @@ impl ConstructorApp {
             MenuCommand::OpenCrossReference => {
                 self.active_dialog = Some(ActiveDialog::CrossReference);
             }
-            MenuCommand::Undo => self.perform_undo(),
-            MenuCommand::Redo => self.perform_redo(),
+            MenuCommand::Undo => self.step_history(true),
+            MenuCommand::Redo => self.step_history(false),
             MenuCommand::ZoomIn => {
                 self.zoom = (self.zoom * 1.15).clamp(MIN_ZOOM, MAX_ZOOM);
             }
@@ -370,7 +344,7 @@ impl ConstructorApp {
         })
     }
 
-    /// Implements the shared power-ON + unsaved-changes confirmation flow (`CLONE_SPEC.md` §3.4 & §9).
+    /// Implements the shared power-ON + unsaved-changes confirmation flow (`docs/SPEC.md` §3.4 & §9).
     fn request_lifecycle_action(&mut self, ctx: &egui::Context, action: PendingAction) {
         let s = i18n::tr(self.language);
         if self.workspace.power_on {
@@ -379,7 +353,7 @@ impl ConstructorApp {
                 PendingAction::Recuperar => s.err_power_before_open,
                 PendingAction::Salir => s.err_power_before_exit,
             };
-            self.show_error(s.title_info, msg);
+            self.show_message(MsgKind::Error, s.title_info, msg);
             return;
         }
         if self.is_modified {
@@ -420,24 +394,26 @@ impl ConstructorApp {
             return;
         }
         let s = i18n::tr(self.language);
-        let filter_circuits = s.filter_circuits.to_string();
-        let filter_all = s.filter_all.to_string();
-        let ctx_clone = ctx.clone();
+        let dialog = rfd::FileDialog::new()
+            .add_filter(s.filter_circuits, &["txt"])
+            .add_filter(s.filter_all, &["*"]);
+        self.spawn_file_dialog(ctx, FileDialogKind::Open, move || dialog.pick_file());
+    }
+
+    /// Run a blocking native file dialog on a worker thread; `poll_file_dialog` collects the result.
+    fn spawn_file_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        kind: FileDialogKind,
+        pick: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    ) {
+        let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
-
         std::thread::spawn(move || {
-            let picked = rfd::FileDialog::new()
-                .add_filter(&filter_circuits, &["txt"])
-                .add_filter(&filter_all, &["*"])
-                .pick_file();
-            let _ = tx.send(picked);
-            ctx_clone.request_repaint();
+            let _ = tx.send(pick());
+            ctx.request_repaint();
         });
-
-        self.pending_file_dialog = Some(PendingFileDialog {
-            kind: FileDialogKind::Open,
-            rx,
-        });
+        self.pending_file_dialog = Some(PendingFileDialog { kind, rx });
     }
 
     fn finish_open_circuit(&mut self, ctx: &egui::Context, picked: Option<PathBuf>) {
@@ -465,20 +441,13 @@ impl ConstructorApp {
                 self.undo_stack.clear();
                 self.redo_stack.clear();
                 self.recent_wire_colors.clear();
-                let loaded_colors: Vec<ColorRef> =
-                    self.workspace.wires.iter().map(|w| w.color).collect();
-                for col in loaded_colors {
-                    self.record_used_wire_color(col);
+                for idx in 0..self.workspace.wires.len() {
+                    self.record_used_wire_color(self.workspace.wires[idx].color);
                 }
                 self.interaction_mode = InteractionMode::Idle;
-                self.is_new_circuit = false;
-                self.is_modified = false;
-                let title = path.to_string_lossy().to_string();
-                self.current_file_path = Some(path);
-                self.title_mode = TitleMode::FilePath;
-                self.set_title(ctx, title);
+                self.mark_clean_at(ctx, path);
             }
-            Err(LoadError::IoError) | Err(LoadError::ParseError) => {
+            Err(LoadError::IoError | LoadError::ParseError) => {
                 self.show_warning(s.err_file_title, s.err_file_read);
             }
             Err(LoadError::WrongVersion) => {
@@ -493,24 +462,12 @@ impl ConstructorApp {
             return;
         }
         let s = i18n::tr(self.language);
-        let filter_known = s.filter_known.to_string();
-        let filter_all = s.filter_all.to_string();
-        let ctx_clone = ctx.clone();
-        let (tx, rx) = mpsc::channel();
-
-        std::thread::spawn(move || {
-            let picked = rfd::FileDialog::new()
-                .add_filter(&filter_known, &["txt"])
-                .add_filter(&filter_all, &["*"])
-                .set_file_name("circuito.txt")
-                .save_file();
-            let _ = tx.send(picked);
-            ctx_clone.request_repaint();
-        });
-
-        self.pending_file_dialog = Some(PendingFileDialog {
-            kind: FileDialogKind::SaveAs { after_save },
-            rx,
+        let dialog = rfd::FileDialog::new()
+            .add_filter(s.filter_known, &["txt"])
+            .add_filter(s.filter_all, &["*"])
+            .set_file_name("circuito.txt");
+        self.spawn_file_dialog(ctx, FileDialogKind::SaveAs { after_save }, move || {
+            dialog.save_file()
         });
     }
 
@@ -545,16 +502,20 @@ impl ConstructorApp {
             return;
         }
 
-        self.is_new_circuit = false;
-        self.is_modified = false;
-        let title = path.to_string_lossy().to_string();
-        self.current_file_path = Some(path);
-        self.title_mode = TitleMode::FilePath;
-        self.set_title(ctx, title);
+        self.mark_clean_at(ctx, path);
 
         if let Some(action) = after_save {
             self.execute_lifecycle_action(ctx, action);
         }
+    }
+
+    /// Record `path` as the circuit's backing file with no unsaved changes, and show it as the title.
+    fn mark_clean_at(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.is_new_circuit = false;
+        self.is_modified = false;
+        self.title_mode = TitleMode::FilePath;
+        self.set_title(ctx, path.to_string_lossy().to_string());
+        self.current_file_path = Some(path);
     }
 
     fn save_circuit_current(&mut self, ctx: &egui::Context) -> bool {
@@ -572,10 +533,7 @@ impl ConstructorApp {
             );
             return false;
         }
-        self.is_modified = false;
-        let title = path.to_string_lossy().to_string();
-        self.title_mode = TitleMode::FilePath;
-        self.set_title(ctx, title);
+        self.mark_clean_at(ctx, path);
         true
     }
 
@@ -584,30 +542,17 @@ impl ConstructorApp {
             return;
         }
         let s = i18n::tr(self.language);
-        let ext = fmt.extension().to_string();
         let filter_name = match fmt {
-            CrossRefFormat::Csv => "CSV (*.csv)".to_string(),
-            CrossRefFormat::Markdown => "Markdown (*.md)".to_string(),
-            CrossRefFormat::ExcelXls => "Excel (*.xls)".to_string(),
+            CrossRefFormat::Csv => "CSV (*.csv)",
+            CrossRefFormat::Markdown => "Markdown (*.md)",
+            CrossRefFormat::ExcelXls => "Excel (*.xls)",
         };
-        let filter_all = s.filter_all.to_string();
-        let default_name = fmt.default_filename().to_string();
-        let ctx_clone = ctx.clone();
-        let (tx, rx) = mpsc::channel();
-
-        std::thread::spawn(move || {
-            let picked = rfd::FileDialog::new()
-                .add_filter(&filter_name, &[ext.as_str()])
-                .add_filter(&filter_all, &["*"])
-                .set_file_name(&default_name)
-                .save_file();
-            let _ = tx.send(picked);
-            ctx_clone.request_repaint();
-        });
-
-        self.pending_file_dialog = Some(PendingFileDialog {
-            kind: FileDialogKind::ExportCrossRef(fmt),
-            rx,
+        let dialog = rfd::FileDialog::new()
+            .add_filter(filter_name, &[fmt.extension()])
+            .add_filter(s.filter_all, &["*"])
+            .set_file_name(fmt.default_filename());
+        self.spawn_file_dialog(ctx, FileDialogKind::ExportCrossRef(fmt), move || {
+            dialog.save_file()
         });
     }
 
@@ -961,10 +906,7 @@ impl eframe::App for ConstructorApp {
                     self.cursor_coords = pos;
                 }
                 self.canvas_hover_hint = ev.hover_hint;
-                self.hovered_chip_pin = match (ev.hovered_chip, ev.hovered_chip_pin) {
-                    (Some(cidx), Some(pin)) => Some((cidx, pin)),
-                    _ => None,
-                };
+                self.hovered_chip_pin = ev.hovered_chip.zip(ev.hovered_chip_pin);
                 if let Some(cidx) = ev.clicked_chip {
                     if self.diagram_open {
                         self.diagram_selected_chip = cidx;

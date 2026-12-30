@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::chips::ChipInstance;
+use crate::chips::{ChipInstance, ChipSpec};
 use crate::debug_log;
 use crate::model::board::{Board, BoardKind};
 use crate::model::wire::Cable;
@@ -91,8 +91,7 @@ impl Workspace {
     pub fn timer_visible(&self) -> bool {
         self.boards
             .get(1)
-            .map(|b| b.kind == BoardKind::Temporizadores && b.visible)
-            .unwrap_or(false)
+            .is_some_and(|b| b.kind == BoardKind::Temporizadores && b.visible)
     }
 
     /// Find spawn coordinates starting at `(100, 100)` stepping by `(+10, +10)` while occupied (`EncuentraUbicacion`).
@@ -201,16 +200,8 @@ impl Workspace {
 
     /// Short-circuit & bus-contention validation (`PuedeConectarPuertos`) with diagnostic reason.
     pub fn check_connect_ports(&self, a: PortRef, b: PortRef) -> Result<(), ConnectRejectReason> {
-        let Some(ba) = self.board_by_id(a.board_id) else {
-            return Err(ConnectRejectReason::MissingPort);
-        };
-        let Some(bb) = self.board_by_id(b.board_id) else {
-            return Err(ConnectRejectReason::MissingPort);
-        };
-        let Some(pa) = ba.ports.get(a.port_idx) else {
-            return Err(ConnectRejectReason::MissingPort);
-        };
-        let Some(pb) = bb.ports.get(b.port_idx) else {
+        let port = |r: PortRef| self.board_by_id(r.board_id)?.ports.get(r.port_idx);
+        let (Some(pa), Some(pb)) = (port(a), port(b)) else {
             return Err(ConnectRejectReason::MissingPort);
         };
         if pa.occupied || pb.occupied {
@@ -250,10 +241,6 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn can_connect_ports(&self, a: PortRef, b: PortRef) -> bool {
-        self.check_connect_ports(a, b).is_ok()
-    }
-
     /// Commit a new wire connecting `a` and `b` if valid, returning detailed rejection reason on failure.
     pub fn connect_wire_checked(
         &mut self,
@@ -279,11 +266,6 @@ impl Workspace {
         self.rebuild_netlist();
         self.run_simulation();
         Ok(())
-    }
-
-    /// Commit a new wire connecting `a` and `b` if valid.
-    pub fn connect_wire(&mut self, cable: Cable, b: PortRef) -> bool {
-        self.connect_wire_checked(cable, b).is_ok()
     }
 
     /// Delete wire at `wire_idx` and cleanly rebuild netlist (`DesconectaPuertos`).
@@ -312,13 +294,21 @@ impl Workspace {
 
     /// Compute snapped top-left canvas `(x, y)` of a chip mounted on `proto` at `col`.
     /// Matches original 0.9.7 binary geometry: `x = proto.x + pin1.cx - 6`, `y = proto.y + pinN.cy` (= 118).
-    pub fn snapped_chip_pos(proto: &Board, num_pins: usize, col: usize) -> (i32, i32) {
-        let _ = num_pins;
+    pub fn snapped_chip_pos(proto: &Board, col: usize) -> (i32, i32) {
         let pin1_port = &proto.ports[Board::protoboard_lower_port(col, 0)];
         let pin_n_port = &proto.ports[Board::protoboard_upper_port(col, 4)];
         let x = proto.x + pin1_port.cx - 6;
         let y = proto.y + pin_n_port.cy;
         (x, y)
+    }
+
+    /// Nearest mountable starting column on `proto` for a `num_pins` chip whose left edge is at
+    /// canvas `chip_x` (inverse of `snapped_chip_pos`, clamped so the package fits in 64 columns).
+    pub fn nearest_chip_col(proto: &Board, chip_x: i32, num_pins: usize) -> usize {
+        let pin1_target_x = chip_x + 6 - proto.x;
+        let col = ((pin1_target_x - 27) as f32 / 13.0).round() as i32;
+        let max_col = (64 - num_pins / 2) as i32;
+        col.clamp(0, max_col) as usize
     }
 
     /// Check if `chip` can be inserted onto `proto` at starting column `col` (`PuedeInsertarComponente`).
@@ -356,10 +346,6 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn can_insert_chip(&self, chip: &ChipInstance, proto: &Board, col: usize) -> bool {
-        self.check_insert_chip(chip, proto, col).is_ok()
-    }
-
     /// Attempt to snap and mount chip `chip_idx` at its current `(x, y)` onto any Protoboard.
     /// Returns `Ok(())` on mount, or `Err(reason)` after returning the chip to `(20, 40)`.
     pub fn try_mount_chip_checked(&mut self, chip_idx: usize) -> Result<(), ChipMountRejectReason> {
@@ -380,17 +366,10 @@ impl Workspace {
             if lx < 0 || lx > board.width || !(85..=185).contains(&ly) {
                 continue;
             }
-            let pin1_target_x = chip.x + 6 - board.x;
-            let col_f = ((pin1_target_x - 27) as f32 / 13.0).round();
-            let half = chip.num_pins / 2;
-            let max_col = (64 - half) as i32;
-            let col_i = (col_f as i32).clamp(0, max_col);
-            let col = col_i as usize;
-
+            let col = Self::nearest_chip_col(board, chip.x, chip.num_pins);
             match self.check_insert_chip(&chip, board, col) {
                 Ok(()) => {
-                    let snapped = Self::snapped_chip_pos(board, chip.num_pins, col);
-                    target = Some((board.id, col, snapped));
+                    target = Some((board.id, col, Self::snapped_chip_pos(board, col)));
                     break;
                 }
                 Err(r) => {
@@ -399,29 +378,23 @@ impl Workspace {
             }
         }
 
-        if let Some((proto_id, col, (sx, sy))) = target {
-            let c = &mut self.chips[chip_idx];
+        let c = &mut self.chips[chip_idx];
+        let result = if let Some((proto_id, col, (sx, sy))) = target {
             c.protoboard_id = proto_id;
             c.mounted_col = Some(col);
             c.x = sx;
             c.y = sy;
-            self.rebuild_netlist();
-            self.run_simulation();
             Ok(())
         } else {
-            let c = &mut self.chips[chip_idx];
             c.protoboard_id = -1;
             c.mounted_col = None;
             c.x = 20;
             c.y = 40;
-            self.rebuild_netlist();
-            self.run_simulation();
             Err(last_reason)
-        }
-    }
-
-    pub fn try_mount_chip_at_current_pos(&mut self, chip_idx: usize) -> bool {
-        self.try_mount_chip_checked(chip_idx).is_ok()
+        };
+        self.rebuild_netlist();
+        self.run_simulation();
+        result
     }
 
     /// Inspect whether a mounted chip has a pin on the same protoboard vertical strip as `pref`.
@@ -472,24 +445,8 @@ impl Workspace {
         let Some(proto) = self.board_by_id(chip.protoboard_id) else {
             return false;
         };
-        let spec = chip.spec();
-        for (pin, port_idx) in Self::chip_pin_port_indices(chip.num_pins, col) {
-            let port = &proto.ports[port_idx];
-            match spec.pin_type(pin) {
-                PortType::Vcc => {
-                    if !(port.net_type == PortType::Vcc && port.state == LogicState::High) {
-                        return false;
-                    }
-                }
-                PortType::Gnd
-                    if !(port.net_type == PortType::Gnd && port.state == LogicState::Low) =>
-                {
-                    return false;
-                }
-                _ => {}
-            }
-        }
-        true
+        let pin_map = Self::chip_pin_port_indices(chip.num_pins, col);
+        chip_rails_live(chip.spec(), proto, &pin_map)
     }
 
     /// Unmount chip `chip_idx` from its protoboard (called when starting to drag or deleting a chip).
@@ -732,27 +689,10 @@ impl Workspace {
                 let spec = self.chips[chip_idx].spec();
                 let pin_map = Self::chip_pin_port_indices(num_pins, col);
 
-                // Check Vcc ('V') and GND ('G') rail requirements
-                let mut rails_ok = true;
+                let rails_ok = chip_rails_live(spec, &self.boards[proto_idx], &pin_map);
                 let mut pins_in = [true; 25];
-
                 for &(pin, port_idx) in &pin_map {
-                    let port = &self.boards[proto_idx].ports[port_idx];
-                    match spec.pin_type(pin) {
-                        PortType::Vcc => {
-                            if !(port.net_type == PortType::Vcc && port.state == LogicState::High) {
-                                rails_ok = false;
-                            }
-                        }
-                        PortType::Gnd
-                            if !(port.net_type == PortType::Gnd
-                                && port.state == LogicState::Low) =>
-                        {
-                            rails_ok = false;
-                        }
-                        _ => {}
-                    }
-                    pins_in[pin] = port.state.as_ttl_bool();
+                    pins_in[pin] = self.boards[proto_idx].ports[port_idx].state.as_ttl_bool();
                 }
 
                 let chip = &mut self.chips[chip_idx];
@@ -812,6 +752,18 @@ impl Workspace {
             }
         }
     }
+}
+
+/// True when every Vcc (`'V'`) and GND (`'G'`) pin of a mounted chip sits on its live rail.
+fn chip_rails_live(spec: &ChipSpec, proto: &Board, pin_map: &[(usize, usize)]) -> bool {
+    pin_map.iter().all(|&(pin, port_idx)| {
+        let port = &proto.ports[port_idx];
+        match spec.pin_type(pin) {
+            PortType::Vcc => port.is_live_vcc(),
+            PortType::Gnd => port.is_live_gnd(),
+            _ => true,
+        }
+    })
 }
 
 fn merge_port_type(a: PortType, b: PortType) -> PortType {

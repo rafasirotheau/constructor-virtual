@@ -1,6 +1,6 @@
 use crate::chips::ChipSpec;
 
-/// Complete 88-chip catalog verified verbatim against `CLONE_SPEC.md` §2.2 & §6.3.
+/// Complete 88-chip catalog verified verbatim against `docs/SPEC.md` §2.2 & §6.3.
 pub const ALL_CHIPS: &[ChipSpec] = &[
     // --- Puertas básicas (18) ---
     // And

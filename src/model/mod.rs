@@ -11,7 +11,7 @@ impl ColorRef {
     /// Default active wire color: Blue RGB(0, 0, 255) -> 0x00FF0000 (16711680).
     pub const DEFAULT_BLUE: Self = Self(0x00FF_0000);
 
-    pub fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+    pub const fn from_rgb(r: u8, g: u8, b: u8) -> Self {
         Self((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
     }
 
@@ -25,10 +25,6 @@ impl ColorRef {
     pub fn to_color32(self) -> Color32 {
         let (r, g, b) = self.to_rgb();
         Color32::from_rgb(r, g, b)
-    }
-
-    pub fn from_color32(c: Color32) -> Self {
-        Self::from_rgb(c.r(), c.g(), c.b())
     }
 }
 
@@ -56,20 +52,9 @@ impl PortType {
             'S' => Self::Output,
             'V' => Self::Vcc,
             'G' => Self::Gnd,
-            'F' => Self::Floating,
             'N' => Self::NoConnect,
+            // 'F' and anything unrecognized
             _ => Self::Floating,
-        }
-    }
-
-    pub fn to_char(self) -> char {
-        match self {
-            Self::Input => 'E',
-            Self::Output => 'S',
-            Self::Vcc => 'V',
-            Self::Gnd => 'G',
-            Self::Floating => 'F',
-            Self::NoConnect => 'N',
         }
     }
 
@@ -164,6 +149,16 @@ impl Port {
             state: LogicState::HighZ,
             occupied: false,
         }
+    }
+
+    /// True when this port sits on a live +5V rail (`'1'`, `'V'`).
+    pub fn is_live_vcc(&self) -> bool {
+        self.state == LogicState::High && self.net_type == PortType::Vcc
+    }
+
+    /// True when this port sits on a live ground rail (`'0'`, `'G'`).
+    pub fn is_live_gnd(&self) -> bool {
+        self.state == LogicState::Low && self.net_type == PortType::Gnd
     }
 }
 

@@ -72,36 +72,20 @@ impl Cable {
             self.h_first = Some(dx >= dy);
         }
 
-        let horizontal_first = self.h_first.unwrap_or(dx >= dy);
-        if horizontal_first {
-            // H -> V -> H -> V -> H style with midpoint splits so V1-V2, V2-V3, V3-V4 are editable
+        // V0-V1 and V4-V5 start as zero-length stubs, so every visible segment is interior
+        // (V1-V2, V2-V3, V3-V4) and editable; reshaping V1-V2 or V3-V4 grows the stub.
+        self.v[1] = (x0, y0);
+        if self.h_first.unwrap_or(dx >= dy) {
             let mx = (x0 + x5) / 2;
-            let my = (y0 + y5) / 2;
-            self.v[1] = (mx, y0);
-            self.v[2] = (mx, my);
-            self.v[3] = (mx, y5);
-            self.v[4] = (x5, y5);
-            self.v[5] = (x5, y5);
-            // Better: keep V0-V1 as short stub or half, V1-V2 horizontal/vertical, V2-V3 middle, V3-V4
-            // Specifically:
-            // V0 = (x0, y0)
-            // V1 = (x0, y0) -> wait: if V0==V1, then V0-V1 has zero length, and V1-V2 goes (x0,y0)->(mx,y0),
-            // V2-V3 goes (mx,y0)->(mx,y5), V3-V4 goes (mx,y5)->(x5,y5), V4-V5 is (x5,y5)->(x5,y5).
-            // That makes ALL visible segments interior (V1-V2, V2-V3, V3-V4) editable when first created,
-            // and dragging V1-V2 vertically automatically creates a non-zero V0-V1 vertical stub!
-            self.v[1] = (x0, y0);
             self.v[2] = (mx, y0);
             self.v[3] = (mx, y5);
-            self.v[4] = (x5, y5);
-            self.v[5] = (x5, y5);
         } else {
             let my = (y0 + y5) / 2;
-            self.v[1] = (x0, y0);
             self.v[2] = (x0, my);
             self.v[3] = (x5, my);
-            self.v[4] = (x5, y5);
-            self.v[5] = (x5, y5);
         }
+        self.v[4] = (x5, y5);
+        self.v[5] = (x5, y5);
     }
 
     /// Hit-test ONLY the 3 interior editable segments:
@@ -171,57 +155,39 @@ impl Cable {
             return;
         }
         if a_moved {
-            let old_v0 = self.v[0];
-            self.v[0].0 += dx;
-            self.v[0].1 += dy;
-            // Keep V0-V1-V2 orthogonal
-            if self.v[1] == old_v0 {
-                self.v[1] = self.v[0];
-                if self.v[2].1 == old_v0.1 {
-                    self.v[2].1 += dy;
-                } else if self.v[2].0 == old_v0.0 {
-                    self.v[2].0 += dx;
-                }
-            } else if self.v[1].0 == old_v0.0 {
-                self.v[1].0 += dx;
-                if self.v[2].0 == old_v0.0 {
-                    self.v[2].0 += dx;
-                }
-            } else if self.v[1].1 == old_v0.1 {
-                self.v[1].1 += dy;
-                if self.v[2].1 == old_v0.1 {
-                    self.v[2].1 += dy;
-                }
-            } else {
-                self.v[1].0 += dx;
-                self.v[1].1 += dy;
-            }
+            self.shift_endpoint([0, 1, 2], dx, dy);
         }
         if b_moved {
-            let old_v5 = self.v[5];
-            self.v[5].0 += dx;
-            self.v[5].1 += dy;
-            if self.v[4] == old_v5 {
-                self.v[4] = self.v[5];
-                if self.v[3].1 == old_v5.1 {
-                    self.v[3].1 += dy;
-                } else if self.v[3].0 == old_v5.0 {
-                    self.v[3].0 += dx;
-                }
-            } else if self.v[4].0 == old_v5.0 {
-                self.v[4].0 += dx;
-                if self.v[3].0 == old_v5.0 {
-                    self.v[3].0 += dx;
-                }
-            } else if self.v[4].1 == old_v5.1 {
-                self.v[4].1 += dy;
-                if self.v[3].1 == old_v5.1 {
-                    self.v[3].1 += dy;
-                }
-            } else {
-                self.v[4].0 += dx;
-                self.v[4].1 += dy;
+            self.shift_endpoint([5, 4, 3], dx, dy);
+        }
+    }
+
+    /// Move the endpoint vertex `end` by `(dx, dy)`, dragging its two neighbours (`near`, then
+    /// `mid`) along just enough to keep the first two segments orthogonal.
+    fn shift_endpoint(&mut self, [end, near, mid]: [usize; 3], dx: i32, dy: i32) {
+        let old = self.v[end];
+        self.v[end].0 += dx;
+        self.v[end].1 += dy;
+        if self.v[near] == old {
+            self.v[near] = self.v[end];
+            if self.v[mid].1 == old.1 {
+                self.v[mid].1 += dy;
+            } else if self.v[mid].0 == old.0 {
+                self.v[mid].0 += dx;
             }
+        } else if self.v[near].0 == old.0 {
+            self.v[near].0 += dx;
+            if self.v[mid].0 == old.0 {
+                self.v[mid].0 += dx;
+            }
+        } else if self.v[near].1 == old.1 {
+            self.v[near].1 += dy;
+            if self.v[mid].1 == old.1 {
+                self.v[mid].1 += dy;
+            }
+        } else {
+            self.v[near].0 += dx;
+            self.v[near].1 += dy;
         }
     }
 
